@@ -1,0 +1,5 @@
+<resources>
+    <!-- Compose draws the app; this only sets the window (no action bar, follows the system's light/dark). -->
+    <style name="Theme.FastDL" parent="android:Theme.Material.NoActionBar" />
+    <color name="launcher_background">#FFFFFF</color>
+</resources>

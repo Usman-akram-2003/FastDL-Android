@@ -1,0 +1,92 @@
+package dev.fastdl.android
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.IBinder
+import android.os.PowerManager
+import dev.fastdl.engine.Status
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * Android stops background work unless an app shows that it is busy: this service holds a notification ("2 downloads,
+ * 45%") and a CPU wake lock while anything downloads, and goes away when nothing does.
+ */
+class DownloadService : Service() {
+    companion object {
+        @Volatile var running = false
+            private set
+        private const val CHANNEL = "downloads"
+        private const val ID = 1
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var wake: PowerManager.WakeLock? = null
+    private var idleTicks = 0
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        running = true
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW),
+        )
+        wake = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FastDL:downloads")
+            .apply { setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L) } // released when done; 6 h at most
+        scope.launch {
+            while (isActive) {
+                delay(1000)
+                if (Downloads.activeCount == 0) {
+                    if (++idleTicks >= 2) stopSelf() // twice in a row: the next one in the queue didn't start meanwhile
+                } else {
+                    idleTicks = 0
+                    getSystemService(NotificationManager::class.java).notify(ID, notification(Downloads.rows.value))
+                }
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForeground(ID, notification(Downloads.rows.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        running = false
+        scope.cancel()
+        wake?.release()
+        super.onDestroy()
+    }
+
+    private fun notification(rows: List<DownloadRow>): Notification {
+        val active = rows.filter { it.status == Status.DOWNLOADING }
+        val total = active.sumOf { it.size ?: 0L }
+        val done = active.sumOf { it.done }
+        val percent = if (total > 0) (done * 100 / total).toInt() else 0
+        val speed = active.sumOf { it.speed }
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(if (active.size == 1) active[0].name else "${active.size} downloads")
+            .setContentText(if (total > 0) "$percent%  ·  ${human(speed)}/s" else "Starting...")
+            .setProgress(100, percent, total == 0L)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(open)
+            .build()
+    }
+}
