@@ -9,6 +9,9 @@ import java.net.URLDecoder
 /** A server's answer that isn't the file: 404, 403, 500 ... */
 class HttpException(val code: Int) : IOException("HTTP $code")
 
+/** The link opens a web page (HTML), not a file: saving it would give the user a useless "watch" file. */
+class WebPageException : IOException("This link opens a web page, not a file")
+
 /** What a 1-byte range request tells about a file. [validator] says which version it is (strong ETag, else Last-Modified). */
 data class ProbeResult(val finalUrl: String, val name: String, val size: Long?, val ranged: Boolean, val validator: String)
 
@@ -25,6 +28,8 @@ fun probe(client: OkHttpClient, url: String, headers: Map<String, String> = empt
         val validator = validatorOf(r)
         if (r.code == 416) return ProbeResult(finalUrl, name, 0, false, validator) // byte 0 doesn't exist: an empty file
         if (!r.isSuccessful) throw HttpException(r.code)
+        val type = r.header("Content-Type").orEmpty().lowercase()
+        if (type.startsWith("text/html") || type.startsWith("application/xhtml")) throw WebPageException()
         if (r.code == 206) {
             val total = r.header("Content-Range")?.substringAfterLast('/')?.trim()?.toLongOrNull()
             if (total != null) return ProbeResult(finalUrl, name, total, true, validator)

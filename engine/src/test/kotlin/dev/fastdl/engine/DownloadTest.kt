@@ -155,6 +155,86 @@ class DownloadTest {
     }
 
     @Test
+    fun droppedNetworkIsRetriedButARefusalIsNot() {
+        val drops = java.util.concurrent.atomic.AtomicInteger(3) // the first three requests get no answer at all
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        servers += http
+        http.createContext("/") { ex ->
+            if (drops.getAndDecrement() > 0 || ex.requestURI.path == "/refused.bin") {
+                if (ex.requestURI.path == "/refused.bin") ex.sendResponseHeaders(403, -1)
+                ex.close() // dropped mid-request, like a stalled mobile connection
+                return@createContext
+            }
+            ex.sendResponseHeaders(200, v1.size.toLong())
+            ex.responseBody.use { it.write(v1) }
+        }
+        http.start()
+        val oldWait = Download.RETRY_WAIT_MS
+        Download.RETRY_WAIT_MS = 50
+        try {
+            val d = download("http://127.0.0.1:${http.address.port}/v1.bin")
+            d.run()
+            assertEquals(Status.DONE, d.status, d.error)
+            assertContentEquals(v1, d.file!!.readBytes())
+            val refused = download("http://127.0.0.1:${http.address.port}/refused.bin")
+            val began = System.currentTimeMillis()
+            refused.run()
+            assertEquals(Status.ERROR, refused.status)
+            assertEquals("HTTP 403", refused.error)
+            assertTrue(System.currentTimeMillis() - began < 2_000, "a refusal must not be retried")
+        } finally {
+            Download.RETRY_WAIT_MS = oldWait
+        }
+    }
+
+    @Test
+    fun cappedRangesAndAFixedNameForVideoStreams() {
+        val s = Server(mapOf("/videoplayback" to (v1 to "\"v1\"")))
+        val d = Download("t", s.url("/videoplayback"), dir, client, 4, fileName = "video.f137.mp4")
+        d.rangeCap = 1L shl 20
+        d.run()
+        assertEquals(Status.DONE, d.status, d.error)
+        assertEquals("video.f137.mp4", d.file!!.name)
+        assertContentEquals(v1, d.file!!.readBytes())
+        val sizes = s.ranges.filter { it != "bytes=0-0" }.map {
+            val (a, b) = it.removePrefix("bytes=").split('-').map(String::toLong)
+            b - a + 1
+        }
+        assertTrue(sizes.all { it <= (1L shl 20) }, "a request asked for more than the cap: $sizes")
+        assertTrue(sizes.size >= size / (1 shl 20), "the file came in capped pieces: ${sizes.size} requests")
+    }
+
+    @Test
+    fun aWebPageIsNotSavedAsAFile() {
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        servers += http
+        http.createContext("/") { ex ->
+            val page = "<html><body>a video page</body></html>".toByteArray()
+            ex.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
+            ex.sendResponseHeaders(200, page.size.toLong())
+            ex.responseBody.use { it.write(page) }
+        }
+        http.start()
+        val d = download("http://127.0.0.1:${http.address.port}/watch?v=x")
+        d.run()
+        assertEquals(Status.ERROR, d.status)
+        assertEquals("This link opens a web page, not a file", d.error)
+        assertTrue(dir.listFiles()!!.isEmpty(), "nothing saved")
+    }
+
+    @Test
+    fun discardDeletesTheHalfFinishedFiles() {
+        val s = Server(mapOf("/v1.bin" to (v1 to "\"v1\"")), chunkDelayMs = 20)
+        val d = download(s.url("/v1.bin"))
+        val t = Thread { d.run() }
+        t.start()
+        while (d.done < 256 * 1024) Thread.sleep(10)
+        d.discard()
+        t.join(10_000)
+        assertTrue(dir.listFiles()!!.isEmpty(), "left behind: ${dir.listFiles()!!.map { it.name }}")
+    }
+
+    @Test
     fun namesAreTakenFromTheServerAndMadeSafe() {
         assertEquals("report 2026.pdf", dispositionName("attachment; filename=\"report 2026.pdf\""))
         assertEquals("résumé.pdf", dispositionName("attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf"))

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import dev.fastdl.engine.Download
+import dev.fastdl.engine.Task
 import dev.fastdl.engine.Status
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,7 +19,8 @@ import java.util.concurrent.TimeUnit
 /** One line of the list, as the screen and the notification show it. */
 data class DownloadRow(
     val id: String, val url: String, val name: String, val status: Status,
-    val done: Long, val size: Long?, val speed: Long, val error: String?, val savedTo: String?,
+    val done: Long, val size: Long?, val speed: Long, val error: String?,
+    val savedTo: String?, val uri: android.net.Uri?, val mime: String,
 )
 
 /**
@@ -29,15 +31,17 @@ object Downloads {
     private const val MAX_ACTIVE = 3
 
     private lateinit var app: Context
-    private val client = OkHttpClient.Builder()
+    internal val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        // A connection that receives nothing for 12 s is dropped and its piece continues on a fresh one (mobile
+        // networks stall for 10-20 s at a time; waiting 30 s left the whole download standing still).
+        .readTimeout(12, TimeUnit.SECONDS)
         .build()
     private val workers = Executors.newCachedThreadPool()
     private val ticker = Executors.newSingleThreadScheduledExecutor()
 
-    private class Item(val d: Download) {
-        @Volatile var savedTo: String? = null
+    private class Item(val d: Task) {
+        @Volatile var saved: Saved? = null
         @Volatile var publishing = false
         var lastDone = 0L
         var lastTime = 0L
@@ -55,6 +59,7 @@ object Downloads {
     fun init(context: Context) {
         if (::app.isInitialized) return
         app = context.applicationContext
+        workers.execute { runCatching { Ytdl.init(app) } } // unpack yt-dlp's Python now, not when the first video is shared
         restore()
         ticker.scheduleWithFixedDelay({ refresh() }, 0, 500, TimeUnit.MILLISECONDS)
     }
@@ -74,6 +79,22 @@ object Downloads {
         return true
     }
 
+    /** A video in the quality the user picked (from [Ytdl.qualities]). */
+    fun addVideo(url: String, title: String, quality: Quality, infoJson: String? = null) {
+        synchronized(this) {
+            val id = UUID.randomUUID().toString().take(8)
+            items[id] = Item(VideoJob(id, url, title, quality, dir, infoJson))
+            save()
+        }
+        kick()
+    }
+
+    /** Finished ones off the list (their files stay in Downloads). */
+    fun clearFinished() {
+        synchronized(this) { items.values.removeAll { it.d.status == Status.DONE } }
+        refresh()
+    }
+
     fun pause(id: String) {
         synchronized(this) { items[id] }?.d?.pause()
     }
@@ -86,9 +107,10 @@ object Downloads {
         }
     }
 
+    /** Off the list; an unfinished download's partial files are deleted too. A finished file stays in Downloads. */
     fun remove(id: String) {
         val item = synchronized(this) { items.remove(id) } ?: return
-        item.d.pause()
+        item.d.discard()
         synchronized(this) { save() }
         refresh()
     }
@@ -129,12 +151,13 @@ object Downloads {
     }
 
     private fun publish(item: Item) {
-        val file = item.d.file ?: return
+        val file = item.d.snapshot().file ?: return
         item.publishing = true
         try {
-            item.savedTo = publishToDownloads(app, file)
+            item.saved = publishToDownloads(app, file)
+            if (item.d is VideoJob) file.parentFile?.delete() // the video's own working folder, empty by now
         } catch (e: Exception) {
-            item.savedTo = file.path // stays in the app's own folder; still reachable over USB
+            item.saved = Saved(file.path, null, mimeOf(file.name)) // stays in the app's own folder; still reachable over USB
         } finally {
             item.publishing = false
         }
@@ -153,12 +176,15 @@ object Downloads {
                 }
                 item.lastDone = s.done
                 item.lastTime = now
-                DownloadRow(s.id, s.url, s.name ?: s.url.substringAfterLast('/').ifEmpty { s.url }, s.status, s.done, s.size,
-                    item.speed, s.error, if (item.publishing) null else item.savedTo,
+                val name = s.name ?: s.url.substringBefore('?').substringAfterLast('/').ifEmpty { s.url }
+                val saved = if (item.publishing) null else item.saved
+                DownloadRow(
+                    s.id, s.url, name, s.status, s.done, s.size, item.speed, s.error,
+                    saved?.label, saved?.uri, saved?.mime ?: mimeOf(name),
                 )
             }
         }
-        _rows.value = rows
+        _rows.value = rows.reversed() // newest first
     }
 
     // ---- unfinished downloads survive a restart and carry on by themselves, from where they stopped ----
@@ -167,7 +193,13 @@ object Downloads {
     private fun save() {
         val arr = JSONArray()
         items.values.filter { it.d.status != Status.DONE }.forEach {
-            arr.put(JSONObject().put("id", it.d.id).put("url", it.d.url))
+            val o = JSONObject().put("id", it.d.id).put("url", it.d.url)
+            val v = it.d as? VideoJob
+            if (v != null) {
+                val q = v.quality
+                o.put("title", v.title).put("label", q.label).put("format", q.format ?: "").put("ext", q.ext).put("size", q.size ?: -1)
+            }
+            arr.put(o)
         }
         runCatching { store.writeText(arr.toString()) }
     }
@@ -176,8 +208,18 @@ object Downloads {
         val arr = runCatching { JSONArray(store.readText()) }.getOrNull() ?: return
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
-            val d = Download(o.getString("id"), o.getString("url"), dir, client)
-            items[d.id] = Item(d) // QUEUED: kick() starts it, and the engine resumes from its .fdl file
+            val id = o.getString("id")
+            val url = o.getString("url")
+            // QUEUED: kick() starts it again; files resume from their .fdl, videos from yt-dlp's .part files
+            items[id] = Item(
+                if (o.has("title")) {
+                    val q = Quality(o.getString("label"), o.getString("format").ifEmpty { null }, o.getString("ext"),
+                        o.getLong("size").takeIf { it >= 0 }, false)
+                    VideoJob(id, url, o.getString("title"), q, dir)
+                } else {
+                    Download(id, url, dir, client)
+                },
+            )
         }
         if (items.isNotEmpty()) kick()
     }

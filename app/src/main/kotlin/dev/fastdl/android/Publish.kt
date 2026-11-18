@@ -2,6 +2,7 @@ package dev.fastdl.android
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
@@ -14,7 +15,10 @@ import java.io.IOException
  * ponytail: the finished file is copied once (needs its size free twice for a moment); writing straight into
  * MediaStore is the upgrade if big files run out of space.
  */
-fun publishToDownloads(context: Context, file: File): String {
+/** Where a finished file went: [label] for people, [uri] for opening and sharing it. */
+data class Saved(val label: String, val uri: Uri?, val mime: String)
+
+fun publishToDownloads(context: Context, file: File): Saved {
     val resolver = context.contentResolver
     val values = ContentValues().apply {
         put(MediaStore.Downloads.DISPLAY_NAME, file.name)
@@ -32,10 +36,10 @@ fun publishToDownloads(context: Context, file: File): String {
         throw e
     }
     file.delete()
-    return "Downloads/FastDL/${file.name}"
+    return Saved("Downloads/FastDL/${file.name}", uri, mimeOf(file.name))
 }
 
-private fun mimeOf(name: String): String =
+fun mimeOf(name: String): String =
     MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
         ?: "application/octet-stream"
 

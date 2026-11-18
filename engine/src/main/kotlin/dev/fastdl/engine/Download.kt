@@ -25,6 +25,17 @@ data class Info(
     val status: Status, val error: String?, val file: File?,
 )
 
+/** Anything the download list can run: a file ([Download]) or, in the app, a video. */
+interface Task {
+    val id: String
+    val url: String
+    val status: Status
+    fun run()
+    fun pause()
+    fun discard()
+    fun snapshot(): Info
+}
+
 /** A piece still to download: [start] is the next byte, [end] the last. Another connection can take its back half. */
 class Seg(@Volatile var start: Long, @Volatile var end: Long)
 
@@ -37,19 +48,25 @@ class Seg(@Volatile var start: Long, @Volatile var end: Long)
  * [run] blocks; call it on a worker thread. [pause] can be called from any thread.
  */
 class Download(
-    val id: String,
-    val url: String,
+    override val id: String,
+    override val url: String,
     private val dir: File,
     private val client: OkHttpClient,
     var connections: Int = 8,
     private val headers: Map<String, String> = emptyMap(),
-) {
-    @Volatile var status = Status.QUEUED; private set
+    /** Save under this name instead of the server's (a video's stream parts need the names yt-dlp expects). */
+    private val fileName: String? = null,
+) : Task {
+    @Volatile override var status = Status.QUEUED; private set
+    /** Most bytes one request asks for (null = the whole piece). */
+    @Volatile var rangeCap: Long? = null
     @Volatile var name: String? = null; private set
     @Volatile var size: Long? = null; private set
     @Volatile var error: String? = null; private set
     @Volatile var file: File? = null; private set
 
+    @Volatile private var dest: File? = null
+    @Volatile private var discarded = false
     private val doneBytes = AtomicLong()
     private val stop = AtomicBoolean(false)
     private val lock = Any()
@@ -58,11 +75,48 @@ class Download(
 
     val done: Long get() = doneBytes.get()
 
-    fun snapshot() = Info(id, url, name, size, done, status, error, file)
+    override fun snapshot() = Info(id, url, name, size, done, status, error, file)
 
-    fun pause() = stop.set(true)
+    override fun pause() = stop.set(true)
 
-    fun run() {
+    /** Stop for good and delete the half-finished files (.part, .fdl). A finished file is left alone. */
+    override fun discard() {
+        discarded = true
+        stop.set(true)
+        if (status != Status.DOWNLOADING) deletePartials() // otherwise run() does it once its connections have stopped
+    }
+
+    private fun deletePartials() {
+        val d = dest ?: return
+        File(d.path + ".part").delete()
+        File(d.path + ".fdl").delete()
+        File(d.path + ".fdl.tmp").delete()
+    }
+
+    override fun run() {
+        if (discarded) return
+        try {
+            for (attempt in 0 until RETRIES) {
+                runOnce()
+                if (status != Status.ERROR || !transient || attempt == RETRIES - 1) break
+                // The network dropped or stalled (mobile data does that): wait and carry on where it stopped. Shown as
+                // still downloading, standing still; a real refusal (404, 403 ...) is not retried.
+                status = Status.DOWNLOADING
+                error = null
+                sleepUnlessStopped(RETRY_WAIT_MS * (attempt + 1))
+                if (stop.get()) {
+                    status = Status.PAUSED
+                    break
+                }
+            }
+        } finally {
+            if (discarded) deletePartials()
+        }
+    }
+
+    @Volatile private var transient = false
+
+    private fun runOnce() {
         stop.set(false)
         errors.clear()
         error = null
@@ -72,7 +126,8 @@ class Download(
             name = p.name
             size = p.size
             dir.mkdirs()
-            val dest = pickDest(dir, p.name, url)
+            val dest = pickDest(dir, fileName ?: p.name, url)
+            this.dest = dest
             val part = File(dest.path + ".part")
             val meta = File(dest.path + ".fdl")
             name = dest.name
@@ -93,6 +148,8 @@ class Download(
             if (stop.get()) {
                 status = Status.PAUSED
             } else {
+                val code = (e as? HttpException)?.code
+                transient = code == null || code >= 500 || code == 408 || code == 429
                 error = e.message ?: e.toString()
                 status = Status.ERROR
             }
@@ -195,7 +252,8 @@ class Download(
         var fails = 0
         while (fails < 6 && !stop.get() && seg.start <= seg.end) {
             val before = seg.start
-            val end = seg.end
+            // Some servers (YouTube) slow down huge ranges: ask for at most rangeCap bytes at a time, then the next piece.
+            val end = rangeCap?.let { minOf(seg.end, seg.start + it - 1) } ?: seg.end
             try {
                 client.newCall(request(url, headers, "bytes=$before-$end")).execute().use { r ->
                     if (r.code != 206) throw HttpException(r.code) // 200 here = the server stopped honouring ranges
@@ -249,6 +307,10 @@ class Download(
     }
 
     companion object {
+        /** Tries in all when the network fails; the waits between them grow (5 s, 10 s, 15 s ...). */
+        @JvmStatic var RETRIES = 6
+        @JvmStatic var RETRY_WAIT_MS = 5_000L
+
         /** A free name in [dir], or the half-finished one for this same [url] (resume). */
         fun pickDest(dir: File, name: String, url: String): File {
             val base = name.substringBeforeLast('.', name)
