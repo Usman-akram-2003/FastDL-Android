@@ -99,10 +99,46 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         setContent {
             FastDLTheme {
-                Screen(onAdd = ::route)
+                Screen(onAdd = ::route, onCheckUpdates = ::checkUpdates)
                 videoLink?.let { QualitySheet(it, onDismiss = { videoLink = null }) }
+                updateUi?.let { UpdateDialog(it, Updates.current(this), onLater = { updateUi = null }, onUpdate = ::installUpdate) }
             }
         }
+    }
+
+    /** What the update dialog shows; null = no dialog. */
+    private var updateUi by mutableStateOf<UpdateUi?>(null)
+
+    override fun onStart() {
+        super.onStart()
+        // Every time FastDL comes to the front, a newer version that is waiting is offered ("Later" hides it until then).
+        if (updateUi == null) Thread {
+            val release = Updates.available(applicationContext)
+            if (release != null) runOnUiThread { if (updateUi == null) updateUi = UpdateUi(release) }
+        }.start()
+    }
+
+    /** The menu's "Check for updates": asks GitHub now and always answers, also when there is nothing new. */
+    private fun checkUpdates() {
+        updateUi = UpdateUi(null, checking = true)
+        Thread {
+            val result = runCatching { Updates.latest(applicationContext, fresh = true) }
+            runOnUiThread {
+                val current = Updates.current(this)
+                updateUi = result.fold(
+                    { r -> if (r != null && Updates.newer(r.version, current)) UpdateUi(r) else UpdateUi(null, message = "You have the newest version ($current).") },
+                    { UpdateUi(null, message = "Couldn't check for updates: ${it.message ?: "no connection"}") },
+                )
+            }
+        }.start()
+    }
+
+    private fun installUpdate(release: Updates.Release) {
+        updateUi = UpdateUi(release, progress = 0f)
+        Thread {
+            val problem = Updates.install(applicationContext, release) { p -> runOnUiThread { updateUi = updateUi?.copy(progress = p) } }
+            runOnUiThread { updateUi = if (problem == null) null else UpdateUi(release, message = problem) }
+        }.start()
     }
 
     /** Video pages get the quality menu; anything else is downloaded as a file. False = not a web link. */
@@ -139,7 +175,7 @@ private val BrandDark = darkColorScheme(primary = Color(0xFF4D8BF5), secondary =
 
 /** The phone's own colours (Material You) on Android 12+, FastDL's blue before that. */
 @Composable
-private fun FastDLTheme(content: @Composable () -> Unit) {
+internal fun FastDLTheme(content: @Composable () -> Unit) {
     val dark = isSystemInDarkTheme()
     val context = LocalContext.current
     val scheme = when {
@@ -206,7 +242,7 @@ private fun isActive(r: DownloadRow) = r.status == Status.DOWNLOADING || r.statu
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Screen(onAdd: (String) -> Boolean) {
+private fun Screen(onAdd: (String) -> Boolean, onCheckUpdates: () -> Unit) {
     val rows by Downloads.rows.collectAsState()
     var adding by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf(Filter.ALL) }
@@ -239,6 +275,10 @@ private fun Screen(onAdd: (String) -> Boolean) {
                             text = { Text("Clear finished") },
                             enabled = rows.any { it.status == Status.DONE },
                             onClick = { Downloads.clearFinished(); menu = false },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Check for updates") },
+                            onClick = { menu = false; onCheckUpdates() },
                         )
                     }
                 },
@@ -477,7 +517,7 @@ private fun AddDialog(onDismiss: () -> Unit, onAdd: (String) -> Boolean) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun QualitySheet(url: String, onDismiss: () -> Unit) {
+internal fun QualitySheet(url: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var menu by remember(url) { mutableStateOf<VideoMenu?>(null) }
     var error by remember(url) { mutableStateOf<String?>(null) }
@@ -531,4 +571,60 @@ private fun QualitySheet(url: String, onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+// ---- updates ----
+
+/** The update dialog's state: a release to offer (or null), a check running, the download's progress, a message. */
+data class UpdateUi(
+    val release: Updates.Release?,
+    val checking: Boolean = false,
+    val progress: Float? = null,
+    val message: String? = null,
+)
+
+@Composable
+private fun UpdateDialog(ui: UpdateUi, current: String, onLater: () -> Unit, onUpdate: (Updates.Release) -> Unit) {
+    val release = ui.release
+    val busy = ui.checking || ui.progress != null
+    AlertDialog(
+        onDismissRequest = { if (!busy) onLater() },
+        title = { Text(if (ui.checking) "Checking for updates" else if (release != null) "Update available" else "Updates") },
+        text = {
+            Column {
+                if (ui.checking) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Text("Asking GitHub...")
+                    }
+                } else if (release != null) {
+                    Text("FastDL ${release.version} is ready to install. You have $current.")
+                    if (release.notes.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(release.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 6, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                ui.progress?.let { p ->
+                    Spacer(Modifier.height(14.dp))
+                    LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth(), strokeCap = StrokeCap.Round)
+                    Spacer(Modifier.height(6.dp))
+                    Text("Downloading the update... ${(p * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                }
+                ui.message?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                busy -> {}
+                release != null -> TextButton(onClick = { onUpdate(release) }) { Text("Update now") }
+                else -> TextButton(onClick = onLater) { Text("OK") }
+            }
+        },
+        dismissButton = { if (release != null && !busy) TextButton(onClick = onLater) { Text("Later") } },
+    )
 }

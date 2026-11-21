@@ -49,6 +49,7 @@ object Ytdl {
         YoutubeDL.getInstance().init(context)
         FFmpeg.getInstance().init(context)
         cachePath = cacheDir(context)
+        appContext = context.applicationContext
         ready = true
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (System.currentTimeMillis() - prefs.getLong("updated", 0) > DAY) {
@@ -105,22 +106,85 @@ object Ytdl {
      * yt-dlp's full answer is kept in [VideoMenu.infoJson]: the download starts from it instead of looking the video
      * up again (that second lookup was 15-20 s of "waiting" on a phone).
      */
+    /** One yt-dlp lookup: its JSON answer and what it said on the side (warnings). */
+    private fun lookup(context: Context, url: String, extractorArgs: String?, stallSeconds: Int = 10): Pair<String, String> {
+        val request = YoutubeDLRequest(url).addOption("--no-playlist").addOption("--dump-single-json")
+            .addOption("--cache-dir", cacheDir(context))
+            // Mobile networks stall: a request that gets nothing for 10 s is retried on a new connection (which then
+            // usually answers at once) instead of waiting ~30 s. Measured: one stalled lookup went from 87 s to 27 s.
+            .addOption("--socket-timeout", stallSeconds)
+            .addOption("--extractor-retries", 5)
+        if (extractorArgs != null) request.addOption("--extractor-args", extractorArgs)
+        val response = YoutubeDL.getInstance().execute(request)
+        val json = response.out.lineSequence().lastOrNull { it.trimStart().startsWith("{") }
+            ?: throw IllegalStateException(response.err.ifBlank { "No video found on this page." })
+        return json to response.err
+    }
+
+    private val prepared = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.Future<File?>>()
+    private val background = java.util.concurrent.Executors.newCachedThreadPool()
+
+    /**
+     * The full lookup (with YouTube's JavaScript check solved, ~13 s of QuickJS on a phone) whose stream links the
+     * download uses. Started as soon as the menu is shown, so it runs while the user is choosing.
+     */
+    private fun prepare(context: Context, url: String) {
+        prepared[url] = background.submit<File?> { fullLookup(context, url) }
+    }
+
+    /**
+     * yt-dlp's full answer for [url] saved to a file, or null if it failed. 15 s per stall here (not 10): the 2.5 MB
+     * player script must survive a short stall, or YouTube's check fails and the links are throttled.
+     */
+    fun fullLookup(context: Context, url: String): File? {
+        val t0 = System.currentTimeMillis()
+        val args = if (isYouTube(url)) "youtube:skip=hls" else null
+        return runCatching {
+            var (json, err) = lookup(context, url, args, stallSeconds = 15)
+            android.util.Log.i("FastDL", "full lookup: ${System.currentTimeMillis() - t0} ms, " +
+                if ("challenge solving failed" in err) "challenge FAILED, retrying" else "ok")
+            if ("challenge solving failed" in err) json = lookup(context, url, args, stallSeconds = 15).first // one more try
+            File(context.cacheDir, "info-${url.hashCode().toUInt()}.json").apply { writeText(json) }
+        }.onFailure { android.util.Log.w("FastDL", "full lookup failed: ${it.message}") }.getOrNull()
+    }
+
+    /**
+     * The full lookup the menu started for [url]: waits for it as long as it runs (checking [stopped] every second, so
+     * Pause still works), or null if there is none or it failed.
+     */
+    fun preparedInfo(url: String, stopped: () -> Boolean): File? {
+        val future = prepared[url] ?: return null
+        while (!stopped()) {
+            try {
+                return future.get(1, java.util.concurrent.TimeUnit.SECONDS)
+            } catch (_: java.util.concurrent.TimeoutException) {
+                // still looking: keep waiting
+            } catch (_: Exception) {
+                return null
+            }
+        }
+        return null
+    }
+
+    /** The app's context, for lookups started by a download (set by [init]). */
+    @Volatile var appContext: Context? = null; private set
+
     fun qualities(context: Context, url: String): VideoMenu {
         init(context)
         awaitFirstUpdate(context)
-        fun lookup(extractorArgs: String?): String? {
-            val request = YoutubeDLRequest(url).addOption("--no-playlist").addOption("--dump-single-json")
-                .addOption("--cache-dir", cacheDir(context))
-            if (extractorArgs != null) request.addOption("--extractor-args", extractorArgs)
-            val response = YoutubeDL.getInstance().execute(request)
-            return response.out.lineSequence().lastOrNull { it.trimStart().startsWith("{") }
-                ?: throw IllegalStateException(response.err.ifBlank { "No video found on this page." })
-        }
-        // YouTube: skip the HLS manifest (one more round trip, no extra quality). (Asking its Android VR player instead,
-        // to avoid the JavaScript step, was tried: YouTube gives that player a single 360p format now.)
-        val json = lookup(if (isYouTube(url)) "youtube:skip=hls" else null)!!
+        val youtube = isYouTube(url)
+        // YouTube: the menu only needs the list of qualities, and that comes without solving YouTube's JavaScript check
+        // (player_skip=js): 6 s instead of 20 s on a phone. The full lookup with usable links runs meanwhile (prepare).
+        // The HLS manifest is skipped too (one more round trip, no extra quality).
+        // The full lookup starts right now too, side by side: its links are usually ready soon after the menu.
+        if (youtube) prepare(context, url)
+        val (json, _) = lookup(context, url, if (youtube) "youtube:skip=hls;player_skip=js" else null)
         val info = JSONObject(json)
-        val keep = File(context.cacheDir, "info-${url.hashCode().toUInt()}.json").apply { writeText(json) }
+        val keep = if (youtube) {
+            null // the download takes the full lookup started above
+        } else {
+            File(context.cacheDir, "info-${url.hashCode().toUInt()}.json").apply { writeText(json) }
+        }
         val duration = info.optDouble("duration", 0.0).takeIf { !it.isNaN() } ?: 0.0
         val arr = info.optJSONArray("formats") ?: JSONArray()
         val formats = (0 until arr.length()).map { Fmt(arr.getJSONObject(it), duration) }
@@ -148,7 +212,7 @@ object Ytdl {
             items += Quality("Audio only, ${a.abr.toInt()} kbps", a.id, a.ext, a.size, a.approx)
         }
         if (items.isEmpty()) items += Quality("Best quality", null, info.optString("ext", "mp4"), null, false)
-        return VideoMenu(info.optString("title", url), items, keep.path)
+        return VideoMenu(info.optString("title", url), items, keep?.path)
     }
 }
 
@@ -225,6 +289,7 @@ class VideoJob(
             }
         }
         parts = streams
+        val began = System.currentTimeMillis()
         val threads = streams.map { d -> Thread { d.run() }.apply { isDaemon = true; start() } }
         while (threads.any { it.isAlive }) {
             done = streams.sumOf { it.done }
@@ -235,7 +300,9 @@ class VideoJob(
         done = streams.sumOf { it.done }
         if (stopped) return true
         streams.firstOrNull { it.status != Status.DONE }?.let { throw IOException(it.snapshot().error ?: "stream download failed") }
+        android.util.Log.i("FastDL", "video $id: streams downloaded in ${System.currentTimeMillis() - began} ms, ${done} bytes")
         if (streams.size == 1) return true // a single file: nothing to join
+        val joinStart = System.currentTimeMillis()
         YoutubeDL.getInstance().execute(
             YoutubeDLRequest(emptyList<String>()).apply {
                 addOption("--load-info-json", info.absolutePath)
@@ -246,6 +313,7 @@ class VideoJob(
             },
             id,
         )
+        android.util.Log.i("FastDL", "video $id: joined in ${System.currentTimeMillis() - joinStart} ms")
         return true
     }
 
@@ -263,7 +331,13 @@ class VideoJob(
         try {
             work.mkdirs()
             // The quality menu's answer, if it is still fresh: no second lookup. Stream links last hours; an hour is safe.
-            val saved = infoJson?.let(::File)?.takeIf { it.isFile && System.currentTimeMillis() - it.lastModified() < 60 * 60 * 1000L }
+            // YouTube: the full lookup the menu started in the background (it usually finished while the user chose)
+            val waitStart = System.currentTimeMillis()
+            var info = infoJson?.let(::File) ?: Ytdl.preparedInfo(url) { stopped }
+            // no saved answer (a restored download, or the background lookup failed): look it up here, still the fast way
+            if (info == null && !stopped) info = Ytdl.appContext?.let { Ytdl.fullLookup(it, url) }
+            android.util.Log.i("FastDL", "video $id: links ready after ${System.currentTimeMillis() - waitStart} ms (${info?.name})")
+            val saved = info?.takeIf { it.isFile && System.currentTimeMillis() - it.lastModified() < 60 * 60 * 1000L }
             try {
                 if (saved == null || !fast(saved)) download(saved)
             } catch (e: Exception) {

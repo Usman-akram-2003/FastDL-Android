@@ -1,0 +1,50 @@
+package dev.fastdl.android
+
+import android.content.Intent
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+
+/**
+ * Where "Share -> FastDL" and "Open with FastDL" land: a see-through window over the app the link came from, not the
+ * whole FastDL screen. A video page shows only the quality sheet; a file starts downloading at once. Either way the
+ * window closes and the download carries on in the background with its notification.
+ */
+class ShareActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Downloads.init(this)
+        val link = linkFrom(intent)
+        when {
+            link == null -> {
+                Toast.makeText(this, "No web link found in what was shared", Toast.LENGTH_LONG).show()
+                finish()
+            }
+            isVideoSite(link) -> setContent {
+                FastDLTheme {
+                    QualitySheet(link, onDismiss = { finish() })
+                }
+            }
+            else -> {
+                if (Downloads.add(link)) Toast.makeText(this, "Downloading in FastDL", Toast.LENGTH_SHORT).show()
+                finish()
+            }
+        }
+    }
+
+    override fun finish() {
+        super.finish()
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0) // just disappear: no slide over the app underneath
+    }
+
+    private fun linkFrom(intent: Intent?): String? {
+        val text = when (intent?.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            Intent.ACTION_VIEW -> intent.dataString
+            else -> null
+        } ?: return null
+        return Regex("""https?://\S+""").find(text)?.value
+    }
+}
