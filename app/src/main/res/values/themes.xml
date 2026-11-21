@@ -1,6 +1,10 @@
 <resources>
-    <!-- Compose draws the app; this only sets the window (no action bar, follows the system's light/dark). -->
-    <style name="Theme.FastDL" parent="android:Theme.Material.NoActionBar" />
+    <!-- Compose draws the app; this only sets the window: no action bar, FastDL's dark background (no white flash). -->
+    <style name="Theme.FastDL" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/fastdl_bg</item>
+        <item name="android:statusBarColor">@color/fastdl_bg</item>
+        <item name="android:navigationBarColor">@color/fastdl_bg</item>
+    </style>
     <!-- Share -> FastDL: a see-through window, so only the quality sheet shows, over the app the link came from. -->
     <style name="Theme.FastDL.Share" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>
@@ -10,5 +14,6 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
+    <color name="fastdl_bg">#0B0F14</color>
     <color name="launcher_background">#FFFFFF</color>
 </resources>

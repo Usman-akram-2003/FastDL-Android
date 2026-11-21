@@ -15,8 +15,15 @@ class WebPageException : IOException("This link opens a web page, not a file")
 /** What a 1-byte range request tells about a file. [validator] says which version it is (strong ETag, else Last-Modified). */
 data class ProbeResult(val finalUrl: String, val name: String, val size: Long?, val ranged: Boolean, val validator: String)
 
+/**
+ * FastDL's name to servers, the same as FastDL for Windows. OkHttp's own ("okhttp/4.x") is refused by some servers:
+ * Hetzner's hang up at once ("unexpected end of stream"), so such downloads never started.
+ */
+const val USER_AGENT = "Mozilla/5.0 FastDL"
+
 internal fun request(url: String, headers: Map<String, String>, range: String? = null): Request =
     Request.Builder().url(url).apply {
+        header("User-Agent", USER_AGENT) // a video's own headers (from yt-dlp) replace it below
         headers.forEach { (k, v) -> header(k, v) }
         if (range != null) header("Range", range) else header("Accept-Encoding", "identity") // no silent gunzip: sizes must match
     }.build()

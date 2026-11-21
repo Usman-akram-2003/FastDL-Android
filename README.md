@@ -1,12 +1,16 @@
 # FastDL for Android
 
-The Android companion to FastDL for Windows ([main README](../README.md)), in the same repository. Version 0.2:
-files and videos over several connections, pause and resume, Share → FastDL.
+The Android companion to FastDL for Windows ([main README](../README.md)), in the same repository. Version 0.3:
+files and videos over several connections, pause and resume, Share → FastDL, a dark speed-first look.
 
-## What works in 0.2
+## What works in 0.3
 
 - **Fast file downloads**: several connections per file; a connection that finishes takes half of the biggest piece
-  left (the Windows engine's approach). Connections are kept alive between pieces.
+  left (the Windows engine's approach). Connections are kept alive between pieces. One failing connection doesn't
+  stop the download (a fresh one takes its piece over), and one far slower than the others is reconnected.
+- **The screen**: total speed with a live graph; each download's bar shows its 8 connections filling the file side by
+  side; video thumbnails; finished files in a grid with categories (Videos, Music, Documents, Apps, Archives). A link
+  you copied is offered at the top. A notice says when Battery saver is slowing downloads down.
 - **Videos** from YouTube and other video sites: a quality menu (sizes included), video + audio fetched over 8
   connections each and joined by ffmpeg; audio only for songs. yt-dlp runs on the phone
   ([youtubedl-android](https://github.com/JunkFood02/youtubedl-android): Python, ffmpeg, QuickJS for YouTube).

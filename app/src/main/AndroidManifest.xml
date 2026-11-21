@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- asked only when the user taps "Allow" on FastDL's battery notice: full speed with the screen off -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Update now: hand a downloaded FastDL update to Android's installer (Android asks the user once) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 

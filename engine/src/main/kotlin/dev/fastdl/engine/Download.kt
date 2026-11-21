@@ -23,6 +23,10 @@ enum class Status { QUEUED, DOWNLOADING, PAUSED, DONE, ERROR }
 data class Info(
     val id: String, val url: String, val name: String?, val size: Long?, val done: Long,
     val status: Status, val error: String?, val file: File?,
+    /** How full each eighth of the file is (0..1): the progress bar shows the connections filling the file side by side. */
+    val parts: List<Float> = emptyList(),
+    /** Connections receiving data right now. */
+    val connections: Int = 0,
 )
 
 /** Anything the download list can run: a file ([Download]) or, in the app, a video. */
@@ -75,7 +79,17 @@ class Download(
 
     val done: Long get() = doneBytes.get()
 
-    override fun snapshot() = Info(id, url, name, size, done, status, error, file)
+    @Volatile var active = 0; private set // connections working right now
+
+    override fun snapshot() = Info(id, url, name, size, done, status, error, file, parts(), active)
+
+    /** See [Info.parts]. */
+    fun parts(n: Int = 8): List<Float> {
+        val total = size ?: return emptyList()
+        if (status == Status.DONE) return List(n) { 1f }
+        val left = synchronized(lock) { segs.filter { it.start <= it.end }.map { it.start to it.end } }
+        return fills(total, done, if (segs.isEmpty()) null else left, n)
+    }
 
     override fun pause() = stop.set(true)
 
@@ -98,6 +112,7 @@ class Download(
         try {
             for (attempt in 0 until RETRIES) {
                 runOnce()
+                if (status == Status.ERROR) println("FastDL engine: $id try ${attempt + 1} failed: $error") // logcat on Android
                 if (status != Status.ERROR || !transient || attempt == RETRIES - 1) break
                 // The network dropped or stalled (mobile data does that): wait and carry on where it stopped. Shown as
                 // still downloading, standing still; a real refusal (404, 403 ...) is not retried.
@@ -110,6 +125,7 @@ class Download(
                 }
             }
         } finally {
+            active = 0
             if (discarded) deletePartials()
         }
     }
@@ -149,7 +165,8 @@ class Download(
                 status = Status.PAUSED
             } else {
                 val code = (e as? HttpException)?.code
-                transient = code == null || code >= 500 || code == 408 || code == 429
+                // a web page instead of a file is an answer, not a network hiccup: retrying cannot change it
+                transient = e !is WebPageException && (code == null || code >= 500 || code == 408 || code == 429)
                 error = e.message ?: e.toString()
                 status = Status.ERROR
             }
@@ -159,6 +176,7 @@ class Download(
     // ---- one connection: servers without ranges (restarts from zero) ----
     private fun single(p: ProbeResult, part: File) {
         doneBytes.set(0)
+        active = 1
         client.newCall(request(p.finalUrl, headers)).execute().use { r ->
             if (!r.isSuccessful) throw HttpException(r.code)
             val src = r.body!!.byteStream()
@@ -177,33 +195,104 @@ class Download(
     }
 
     // ---- several connections ----
+    /** One connection's figures, for [replaceSlow]. */
+    private class Conn {
+        @Volatile var got = 0L          // bytes it received
+        @Volatile var receiving = false // a response is being read
+        @Volatile var restart = false   // replaceSlow asks it to reconnect
+        var restarts = 0
+        var since = 0L; var t = 0L; var b = 0L; var v = -1.0 // samples, main loop only
+    }
+
+    /** Thrown inside a worker that is told to reconnect: not an error, its piece carries on. */
+    private class Reconnect : IOException("reconnecting a slow connection")
+
+    /** Slow connections replaced so far (see [replaceSlow]). */
+    @Volatile var reconnects = 0; private set
+    private val lastData = AtomicLong()
+    @Volatile private var lastError: Throwable? = null
+    private var sampled = 0L
+    private var restarted = 0L
+
     private fun multi(p: ProbeResult, size: Long, part: File, meta: File) {
         segs = loadSegs(meta, part, size, p.validator) ?: freshSegs(size, part)
         doneBytes.set(size - left())
+        val began = System.currentTimeMillis()
+        lastData.set(began)
         FileChannel.open(part.toPath(), StandardOpenOption.WRITE).use { ch ->
-            val owned = ConcurrentHashMap<Seg, Thread>()
+            val owned = ConcurrentHashMap<Seg, Pair<Thread, Conn>>()
             var saved = 0L
             while (true) {
-                owned.entries.removeIf { !it.value.isAlive }
+                owned.entries.removeIf { !it.value.first.isAlive }
+                active = owned.size
+                val now = System.currentTimeMillis()
+                // A connection that gives up leaves its piece for a fresh one (below): one bad connection doesn't stop the
+                // download. Only when nothing at all arrived for NO_DATA_MS (the network is down) does it stop, and run()
+                // tries again a little later.
+                if (errors.isEmpty() && now - lastData.get() > NO_DATA_MS) {
+                    errors.add(lastError ?: IOException("no data received for ${NO_DATA_MS / 1000} s"))
+                }
                 while (owned.size < connections && !stop.get() && errors.isEmpty()) {
                     val seg = nextSeg(owned.keys) ?: break
-                    val t = Thread({ worker(p.finalUrl, ch, seg, size) }, "fastdl-$id")
+                    val c = Conn()
+                    val t = Thread({ worker(p.finalUrl, ch, seg, size, c) }, "fastdl-$id")
                     t.isDaemon = true
-                    owned[seg] = t
+                    owned[seg] = t to c
                     t.start()
                 }
-                val now = System.currentTimeMillis()
                 if (owned.isEmpty() || now - saved > 1000) {
                     saveMeta(meta, size, p.validator)
                     saved = now
                 }
                 if (owned.isEmpty()) break
+                replaceSlow(now, began, owned.values.map { it.second })
                 Thread.sleep(100)
             }
+            active = 0
         }
         if (stop.get()) return
         errors.peek()?.let { throw it }
         if (left() != 0L) throw IOException("incomplete: ${size - left()} of $size bytes")
+    }
+
+    /**
+     * One connection far below the others is probably on a slow server node (a CDN gives some connections to a
+     * congested one). Reconnecting it usually lands on a better one, and its piece carries on where it was. The same rule
+     * as FastDL for Windows: sampled once a second over 3 s, needs 3+ receiving connections and a clear gap (under a
+     * quarter of the median), one reconnect per 5 s, three per connection.
+     */
+    private fun replaceSlow(now: Long, began: Long, conns: List<Conn>) {
+        val x = SLOW_SCALE
+        if (now - sampled < 1000 * x) return
+        sampled = now
+        val speeds = mutableListOf<Pair<Double, Conn>>()
+        for (c in conns) {
+            if (!c.receiving) {
+                c.since = 0
+                c.v = -1.0
+                continue
+            }
+            if (c.since == 0L) {
+                c.since = now; c.t = now; c.b = c.got
+            }
+            if (now - c.t >= 3000 * x) {
+                c.v = (c.got - c.b) * 1000.0 / (now - c.t)
+                c.t = now
+                c.b = c.got
+            }
+            if (c.v >= 0 && now - c.since >= 4000 * x) speeds += c.v to c
+        }
+        if (speeds.size < 3 || now - began < 8000 * x || now - restarted < 5000 * x || left() < 4 * MIN_SPLIT) return
+        val median = speeds.map { it.first }.sorted()[speeds.size / 2]
+        val (slowest, c) = speeds.minBy { it.first }
+        if (median >= 150_000 && slowest < median / 4 && c.restarts < 3) {
+            c.restart = true
+            c.restarts++
+            c.since = 0
+            c.v = -1.0
+            restarted = now
+            reconnects++
+        }
     }
 
     private fun left(): Long = synchronized(lock) { segs.sumOf { maxOf(0L, it.end - it.start + 1) } }
@@ -248,9 +337,9 @@ class Download(
         Files.move(tmp.toPath(), meta.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
 
-    private fun worker(url: String, ch: FileChannel, seg: Seg, total: Long) {
+    private fun worker(url: String, ch: FileChannel, seg: Seg, total: Long, c: Conn) {
         var fails = 0
-        while (fails < 6 && !stop.get() && seg.start <= seg.end) {
+        while (fails < 6 && !stop.get() && errors.isEmpty() && seg.start <= seg.end) {
             val before = seg.start
             // Some servers (YouTube) slow down huge ranges: ask for at most rangeCap bytes at a time, then the next piece.
             val end = rangeCap?.let { minOf(seg.end, seg.start + it - 1) } ?: seg.end
@@ -266,7 +355,12 @@ class Download(
                     }
                     val src = r.body!!.byteStream()
                     val buf = ByteArray(64 * 1024)
+                    c.receiving = true
                     while (!stop.get() && seg.start <= minOf(seg.end, end)) {
+                        if (c.restart) {
+                            c.restart = false
+                            throw Reconnect()
+                        }
                         val n = src.read(buf)
                         if (n < 0) throw IOException("connection closed early")
                         // seg.end can shrink while we read: another connection took the back half
@@ -281,24 +375,33 @@ class Download(
                             var at = pos
                             while (bb.hasRemaining()) at += ch.write(bb, at)
                             doneBytes.addAndGet(take.toLong())
+                            c.got += take
+                            lastData.set(System.currentTimeMillis())
                         }
                     }
                 }
                 fails = 0
+            } catch (_: Reconnect) {
+                fails = 0 // replaceSlow asked for it: the piece continues on a new connection at once
             } catch (e: Throwable) {
                 if (stop.get()) return
                 val code = (e as? HttpException)?.code
-                when {
-                    code != null && code in 400..499 && code != 408 && code != 429 -> fails = 6 // gone or refused: no retry
-                    seg.start > before -> fails = 0 // it was working, the connection just dropped
-                    else -> {
-                        fails++
-                        if (fails < 6) sleepUnlessStopped(minOf(1L shl fails, 15L) * 1000)
-                    }
+                if (code != null && code in 400..499 && code != 408 && code != 429) {
+                    errors.add(e) // gone or refused: no retry, the whole download stops
+                    return
                 }
-                if (fails >= 6) errors.add(e)
+                lastError = e
+                if (seg.start > before) {
+                    fails = 0 // it was working, the connection just dropped
+                } else {
+                    fails++
+                    if (fails < 6) sleepUnlessStopped(minOf(1L shl fails, 15L) * FAIL_WAIT_MS)
+                }
+            } finally {
+                c.receiving = false
             }
         }
+        // Gave up after 6 tries in a row: the piece stays in the list and multi() hands it to a fresh connection.
     }
 
     private fun sleepUnlessStopped(ms: Long) {
@@ -307,9 +410,34 @@ class Download(
     }
 
     companion object {
+        /**
+         * How full each of [n] equal slices of a [size]-byte file is. [left]: the byte ranges still missing (several
+         * connections); null = one connection from the start, so the first [done] bytes are there.
+         */
+        fun fills(size: Long, done: Long, left: List<Pair<Long, Long>>?, n: Int = 8): List<Float> {
+            if (size <= 0) return emptyList()
+            return (0 until n).map { i ->
+                val a = i * size / n
+                val b = (i + 1) * size / n - 1
+                val len = (b - a + 1).coerceAtLeast(1)
+                val missing = if (left == null) {
+                    (b - maxOf(a, done) + 1).coerceIn(0, len)
+                } else {
+                    left.sumOf { (s, e) -> maxOf(0L, minOf(b, e) - maxOf(a, s) + 1) }
+                }
+                (1f - missing.toFloat() / len).coerceIn(0f, 1f)
+            }
+        }
+
         /** Tries in all when the network fails; the waits between them grow (5 s, 10 s, 15 s ...). */
         @JvmStatic var RETRIES = 6
         @JvmStatic var RETRY_WAIT_MS = 5_000L
+        /** No data on any connection for this long = the network is down: stop and let run() retry later. */
+        @JvmStatic var NO_DATA_MS = 60_000L
+        /** Time scale of [replaceSlow]'s limits: 1 in real use, tests shrink it. */
+        @JvmStatic var SLOW_SCALE = 1.0
+        /** A failing connection waits 2, 4, 8, 15, 15 times this before trying again (tests shrink it). */
+        @JvmStatic var FAIL_WAIT_MS = 1000L
 
         /** A free name in [dir], or the half-finished one for this same [url] (resume). */
         fun pickDest(dir: File, name: String, url: String): File {

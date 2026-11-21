@@ -29,7 +29,10 @@ fun isVideoSite(url: String): Boolean {
 data class Quality(val label: String, val format: String?, val ext: String, val size: Long?, val approx: Boolean)
 
 /** [infoJson]: yt-dlp's full answer, saved so the download needn't look the video up again. */
-data class VideoMenu(val title: String, val items: List<Quality>, val infoJson: String? = null)
+/** [thumbnail]: the video's picture (a web link); [duration] in seconds, 0 = unknown. */
+data class VideoMenu(
+    val title: String, val items: List<Quality>, val infoJson: String? = null, val thumbnail: String? = null, val duration: Long = 0,
+)
 
 /**
  * yt-dlp on the phone (youtubedl-android: Python, yt-dlp, ffmpeg and QuickJS for YouTube's challenges).
@@ -122,7 +125,7 @@ object Ytdl {
         pluginPath?.let { addOption("--plugin-dirs", it) }
     }
 
-    private fun isYouTube(url: String) =
+    fun isYouTube(url: String) =
         runCatching { java.net.URI(url).host }.getOrNull()?.lowercase()?.let { it.endsWith("youtube.com") || it == "youtu.be" } == true
 
     fun version(context: Context): String? = runCatching { YoutubeDL.getInstance().versionName(context) }.getOrNull()
@@ -215,6 +218,9 @@ object Ytdl {
         return null
     }
 
+    /** The stream links for [url] are there: picking a quality starts downloading at once. */
+    fun linksReady(url: String): Boolean = !isYouTube(url) || prepared[url]?.let { it.isDone && runCatching { it.get() }.getOrNull() != null } == true
+
     /** The app's context, for lookups started by a download (set by [init]). */
     @Volatile var appContext: Context? = null; private set
 
@@ -261,7 +267,10 @@ object Ytdl {
             items += Quality("Audio only, ${a.abr.toInt()} kbps", a.id, a.ext, a.size, a.approx)
         }
         if (items.isEmpty()) items += Quality("Best quality", null, info.optString("ext", "mp4"), null, false)
-        return VideoMenu(info.optString("title", url), items, keep?.path)
+        return VideoMenu(
+            info.optString("title", url), items, keep?.path,
+            info.optString("thumbnail").ifEmpty { null }, duration.toLong(),
+        )
     }
 }
 
@@ -292,6 +301,7 @@ class VideoJob(
     val quality: Quality,
     private val dir: File,
     private val infoJson: String? = null,
+    val thumbnail: String? = null,
 ) : Task {
     @Volatile override var status = Status.QUEUED; private set
     @Volatile private var done = 0L
@@ -304,7 +314,12 @@ class VideoJob(
     private val work get() = File(dir, "video-$id")
     private val name get() = "${title.replace(Regex("""[\\/:*?"<>|\x00-\x1f]"""), "_").take(120)}.${quality.ext}"
 
-    override fun snapshot() = Info(id, url, file?.name ?: name, size, done, status, error, file)
+    override fun snapshot(): Info {
+        val streams = parts
+        // the bar shows the biggest stream (the video) filling up; the connections of both streams count
+        val bar = if (status == Status.DONE) List(8) { 1f } else streams.maxByOrNull { it.size ?: 0L }?.parts().orEmpty()
+        return Info(id, url, file?.name ?: name, size, done, status, error, file, bar, streams.sumOf { it.active })
+    }
 
     override fun pause() {
         stopped = true

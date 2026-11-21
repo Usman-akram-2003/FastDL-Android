@@ -241,4 +241,117 @@ class DownloadTest {
         assertEquals("a_b_c.txt", sanitize("a/b:c.txt"))
         assertEquals("download", sanitize("..."))
     }
+
+    @Test
+    fun theProgressBarShowsHowFullEachSliceIs() {
+        // 800 bytes in 8 slices of 100; missing: the back half of slice 0, all of slice 7
+        assertEquals(listOf(0.5f, 1f, 1f, 1f, 1f, 1f, 1f, 0f), Download.fills(800, 0, listOf(50L to 99L, 700L to 799L)))
+        // one connection from the start, 250 bytes in
+        assertEquals(listOf(1f, 1f, 0.5f, 0f), Download.fills(400, 250, null, 4))
+        assertEquals(emptyList(), Download.fills(0, 0, null))
+    }
+
+    /** A server whose answers depend on the requested range: [delayMs] per 64 KB, [fail] = drop the request. */
+    private fun rangeServer(body: ByteArray, delayMs: (from: Int) -> Long, fail: (range: String) -> Boolean = { false }): String {
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        servers += http
+        http.createContext("/") { ex ->
+            try {
+                val range = ex.requestHeaders.getFirst("Range")!!
+                if (fail(range)) return@createContext
+                val (a, b) = Regex("""bytes=(\d+)-(\d+)""").matchEntire(range)!!.destructured
+                val from = a.toInt()
+                val to = minOf(b.toInt(), body.size - 1)
+                ex.responseHeaders.add("ETag", "\"x\"")
+                ex.responseHeaders.add("Content-Range", "bytes $from-$to/${body.size}")
+                ex.sendResponseHeaders(206, (to - from + 1).toLong())
+                ex.responseBody.use { out ->
+                    var i = from
+                    while (i <= to) {
+                        val n = minOf(65536, to - i + 1)
+                        out.write(body, i, n)
+                        i += n
+                        Thread.sleep(delayMs(from))
+                    }
+                }
+            } catch (_: Exception) {
+                // the client hung up
+            } finally {
+                ex.close()
+            }
+        }
+        http.executor = Executors.newCachedThreadPool()
+        http.start()
+        return "http://127.0.0.1:${http.address.port}/big.bin"
+    }
+
+    @Test
+    fun aConnectionFarSlowerThanTheOthersIsReconnected() {
+        val body = ByteArray(24 * 1024 * 1024) { (it % 253).toByte() }
+        // the first piece's first answer comes from a "congested node": 20x slower; a new request is fast
+        val url = rangeServer(body, delayMs = { from -> if (from == 0) 300L else 15L })
+        val old = Download.SLOW_SCALE
+        Download.SLOW_SCALE = 0.1
+        try {
+            val d = download(url, connections = 4)
+            d.run()
+            assertEquals(Status.DONE, d.status, d.error)
+            assertContentEquals(body, d.file!!.readBytes())
+            assertTrue(d.reconnects >= 1, "the slow connection was replaced")
+        } finally {
+            Download.SLOW_SCALE = old
+        }
+    }
+
+    @Test
+    fun oneConnectionGivingUpDoesNotStopTheDownload() {
+        val fails = java.util.concurrent.atomic.AtomicInteger(7) // more than one connection's 6 tries
+        val url = rangeServer(v1, delayMs = { 1L }, fail = { r -> r.startsWith("bytes=0-") && r != "bytes=0-0" && fails.getAndDecrement() > 0 })
+        val (oldWait, oldRetries) = Download.FAIL_WAIT_MS to Download.RETRIES
+        Download.FAIL_WAIT_MS = 10
+        Download.RETRIES = 1 // the download itself must not need a second run
+        try {
+            val d = download(url, connections = 4)
+            d.run()
+            assertEquals(Status.DONE, d.status, d.error)
+            assertContentEquals(v1, d.file!!.readBytes())
+        } finally {
+            Download.FAIL_WAIT_MS = oldWait
+            Download.RETRIES = oldRetries
+        }
+    }
+
+    @Test
+    fun serversThatRefuseLibraryNamesStillServeFastDL() {
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        servers += http
+        http.createContext("/") { ex ->
+            if (ex.requestHeaders.getFirst("User-Agent").orEmpty().startsWith("okhttp")) {
+                ex.close() // what Hetzner does: hang up without an answer
+                return@createContext
+            }
+            ex.sendResponseHeaders(200, v1.size.toLong())
+            ex.responseBody.use { it.write(v1) }
+        }
+        http.start()
+        val (oldRetries) = listOf(Download.RETRIES)
+        Download.RETRIES = 1
+        try {
+            val d = download("http://127.0.0.1:${http.address.port}/v1.bin")
+            d.run()
+            assertEquals(Status.DONE, d.status, d.error)
+        } finally {
+            Download.RETRIES = oldRetries
+        }
+    }
+
+    @Test
+    fun aFinishedDownloadIsFullEverywhere() {
+        val s = Server(mapOf("/v1.bin" to (v1 to "\"v1\"")))
+        val d = download(s.url("/v1.bin"))
+        d.run()
+        assertEquals(Status.DONE, d.status, d.error)
+        assertEquals(List(8) { 1f }, d.snapshot().parts)
+        assertEquals(0, d.snapshot().connections)
+    }
 }

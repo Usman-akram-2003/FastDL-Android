@@ -21,6 +21,11 @@ data class DownloadRow(
     val id: String, val url: String, val name: String, val status: Status,
     val done: Long, val size: Long?, val speed: Long, val error: String?,
     val savedTo: String?, val uri: android.net.Uri?, val mime: String,
+    /** See [dev.fastdl.engine.Info.parts]; empty = unknown. */
+    val parts: List<Float> = emptyList(),
+    val connections: Int = 0,
+    /** A video's picture (web link). */
+    val thumbnail: String? = null,
 )
 
 /**
@@ -59,6 +64,7 @@ object Downloads {
     fun init(context: Context) {
         if (::app.isInitialized) return
         app = context.applicationContext
+        typicalSpeed = app.getSharedPreferences("ui", Context.MODE_PRIVATE).getLong("speed", 0)
         workers.execute { runCatching { Ytdl.init(app) } } // unpack yt-dlp's Python now, not when the first video is shared
         restore()
         ticker.scheduleWithFixedDelay({ refresh() }, 0, 500, TimeUnit.MILLISECONDS)
@@ -80,10 +86,10 @@ object Downloads {
     }
 
     /** A video in the quality the user picked (from [Ytdl.qualities]). */
-    fun addVideo(url: String, title: String, quality: Quality, infoJson: String? = null) {
+    fun addVideo(url: String, title: String, quality: Quality, infoJson: String? = null, thumbnail: String? = null) {
         synchronized(this) {
             val id = UUID.randomUUID().toString().take(8)
-            items[id] = Item(VideoJob(id, url, title, quality, dir, infoJson))
+            items[id] = Item(VideoJob(id, url, title, quality, dir, infoJson, thumbnail))
             save()
         }
         kick()
@@ -115,6 +121,20 @@ object Downloads {
         refresh()
     }
 
+    /**
+     * How fast one download usually goes here (bytes/s): the quality menu tells how long each choice will take.
+     * Kept across restarts; 0 = not measured yet.
+     */
+    @Volatile var typicalSpeed = 0L
+        private set(value) {
+            field = value
+            if (::app.isInitialized && System.currentTimeMillis() - speedSaved > 30_000) {
+                speedSaved = System.currentTimeMillis()
+                app.getSharedPreferences("ui", Context.MODE_PRIVATE).edit().putLong("speed", value).apply()
+            }
+        }
+    private var speedSaved = 0L
+
     private val queuedAgain = HashSet<String>() // paused/failed ones the user asked to continue
 
     /** Start waiting downloads while fewer than MAX_ACTIVE run. */
@@ -136,7 +156,13 @@ object Downloads {
         for (item in toStart) {
             workers.execute {
                 try {
+                    val began = System.currentTimeMillis()
                     item.d.run()
+                    val s = item.d.snapshot()
+                    val secs = maxOf(1L, (System.currentTimeMillis() - began) / 1000)
+                    android.util.Log.i("FastDL", "download ${s.id}: ${s.status} after $secs s, ${human(s.done)} at ${human(s.done / secs)}/s" +
+                        ((item.d as? Download)?.let { ", ${it.reconnects} slow connection(s) replaced" } ?: "") +
+                        (s.error?.let { ", error: $it" } ?: ""))
                     if (item.d.status == Status.DONE) publish(item)
                 } finally {
                     synchronized(this) {
@@ -163,6 +189,8 @@ object Downloads {
         }
     }
 
+    private var progressLogged = 0L
+
     private fun refresh() {
         val now = System.currentTimeMillis()
         val rows = synchronized(this) {
@@ -171,6 +199,7 @@ object Downloads {
                 if (s.status == Status.DOWNLOADING && item.lastTime > 0 && now > item.lastTime) {
                     val instant = (s.done - item.lastDone) * 1000 / (now - item.lastTime)
                     item.speed = (item.speed * 3 + maxOf(0, instant)) / 4 // smoothed
+                    if (item.speed > 256 * 1024) typicalSpeed = if (typicalSpeed == 0L) item.speed else (typicalSpeed * 63 + item.speed) / 64 // slowly, from real downloads
                 } else if (s.status != Status.DOWNLOADING) {
                     item.speed = 0
                 }
@@ -180,11 +209,17 @@ object Downloads {
                 val saved = if (item.publishing) null else item.saved
                 DownloadRow(
                     s.id, s.url, name, s.status, s.done, s.size, item.speed, s.error,
-                    saved?.label, saved?.uri, saved?.mime ?: mimeOf(name),
+                    saved?.label, saved?.uri, saved?.mime ?: mimeOf(name), s.parts, s.connections, (item.d as? VideoJob)?.thumbnail,
                 )
             }
         }
         _rows.value = rows.reversed() // newest first
+        if (now - progressLogged >= 10_000) { // a line every 10 s in logcat: speed and stalls can be checked afterwards
+            progressLogged = now
+            rows.filter { it.status == Status.DOWNLOADING }.forEach {
+                android.util.Log.i("FastDL", "progress ${it.id}: ${human(it.done)} of ${it.size?.let(::human) ?: "?"} at ${human(it.speed)}/s, ${it.connections} connections")
+            }
+        }
     }
 
     // ---- unfinished downloads survive a restart and carry on by themselves, from where they stopped ----
@@ -198,6 +233,7 @@ object Downloads {
             if (v != null) {
                 val q = v.quality
                 o.put("title", v.title).put("label", q.label).put("format", q.format ?: "").put("ext", q.ext).put("size", q.size ?: -1)
+                v.thumbnail?.let { o.put("thumb", it) }
             }
             arr.put(o)
         }
@@ -215,7 +251,7 @@ object Downloads {
                 if (o.has("title")) {
                     val q = Quality(o.getString("label"), o.getString("format").ifEmpty { null }, o.getString("ext"),
                         o.getLong("size").takeIf { it >= 0 }, false)
-                    VideoJob(id, url, o.getString("title"), q, dir)
+                    VideoJob(id, url, o.getString("title"), q, dir, thumbnail = o.optString("thumb").ifEmpty { null })
                 } else {
                     Download(id, url, dir, client)
                 },
