@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        Ytdl.updateIfDue(applicationContext) // the daily yt-dlp update, also when the app has been running for days
         // Every time FastDL comes to the front, a newer version that is waiting is offered ("Later" hides it until then).
         if (updateUi == null) Thread {
             val release = Updates.available(applicationContext)

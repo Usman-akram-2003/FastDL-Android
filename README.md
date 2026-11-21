@@ -1,25 +1,29 @@
 # FastDL for Android
 
-The Android companion to FastDL for Windows ([main README](../README.md)), in the same repository. Early stage (0.1):
-files over several connections, pause and resume, Share → FastDL. Videos and torrents come next.
+The Android companion to FastDL for Windows ([main README](../README.md)), in the same repository. Version 0.2:
+files and videos over several connections, pause and resume, Share → FastDL.
 
-## What works in 0.1
+## What works in 0.2
 
 - **Fast file downloads**: several connections per file; a connection that finishes takes half of the biggest piece
   left (the Windows engine's approach). Connections are kept alive between pieces.
+- **Videos** from YouTube and other video sites: a quality menu (sizes included), video + audio fetched over 8
+  connections each and joined by ffmpeg; audio only for songs. yt-dlp runs on the phone
+  ([youtubedl-android](https://github.com/JunkFood02/youtubedl-android): Python, ffmpeg, QuickJS for YouTube).
 - **Resume**: pause, close the app, reboot: it continues where it stopped. If the file on the server changed meanwhile
   (ETag / Last-Modified), it starts over instead of mixing two versions.
-- **Share → FastDL** from any app, or *Open with FastDL* on a web link; or paste a link.
+- **Share → FastDL** from any app, or *Open with FastDL* on a link: only the quality sheet shows, over that app.
 - **Background**: a notification shows progress while anything downloads; finished files land in
-  **Downloads/FastDL**.
-- Up to 3 downloads at a time; the rest wait.
+  **Downloads/FastDL**. Up to 3 downloads at a time; the rest wait.
+- **Stays current**: yt-dlp updates itself daily (YouTube breaks old versions); the app offers its own updates
+  (⋮ → Check for updates, and an *Update now* dialog when it opens). Python, ffmpeg and QuickJS come inside the app,
+  so they change with app updates; Dependabot proposes newer libraries weekly.
 
 ## Not yet (planned, in this order)
 
-1. Videos and the quality menu: [youtubedl-android](https://github.com/yausername/youtubedl-android) (yt-dlp + ffmpeg).
-2. Torrents and magnet links (aria2c from the same library).
-3. A built-in browser that spots videos while you browse (Android's Chrome has no extensions).
-4. Speed limits, scheduler, checksums, categories, download history across restarts.
+1. Torrents and magnet links (aria2c from the same library).
+2. A built-in browser that spots videos while you browse (Android's Chrome has no extensions).
+3. Speed limits, scheduler, checksums, categories, download history across restarts.
 
 Google Play doesn't allow apps that download YouTube videos, so releases will go to GitHub (and F-Droid), like Seal
 and NewPipe.

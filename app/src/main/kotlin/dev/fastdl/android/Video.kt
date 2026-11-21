@@ -49,19 +49,36 @@ object Ytdl {
         YoutubeDL.getInstance().init(context)
         FFmpeg.getInstance().init(context)
         cachePath = cacheDir(context)
+        pluginPath = writePlugin(context)
         appContext = context.applicationContext
         ready = true
+        updateIfDue(context)
+    }
+
+    /**
+     * yt-dlp updates itself from GitHub at most once a day (YouTube breaks old versions). Called when yt-dlp starts and
+     * each time the app opens: Android can keep FastDL's process alive for days, so "at start" alone wasn't enough.
+     */
+    @Synchronized
+    fun updateIfDue(context: Context) {
+        if (!ready || updater?.isAlive == true) return
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (System.currentTimeMillis() - prefs.getLong("updated", 0) > DAY) {
-            updater = Thread {
-                try {
-                    YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel.STABLE)
-                    prefs.edit().putLong("updated", System.currentTimeMillis()).apply()
-                } catch (_: Exception) {
-                    // offline or GitHub unreachable: the current copy is used; next start tries again
+        if (System.currentTimeMillis() - prefs.getLong("updated", 0) <= DAY) return
+        val app = context.applicationContext
+        updater = Thread {
+            try {
+                var attempt = 0
+                val status = generateSequence { attempt++ }.take(3).firstNotNullOf { n ->
+                    // mobile networks drop connections ("connection abort"): try again a few seconds later
+                    runCatching { YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.STABLE) }
+                        .onFailure { if (n == 2) throw it else Thread.sleep(5_000L * (n + 1)) }.getOrNull()
                 }
-            }.apply { isDaemon = true; start() }
-        }
+                prefs.edit().putLong("updated", System.currentTimeMillis()).apply()
+                android.util.Log.i("FastDL", "yt-dlp update: $status, now ${version(app)}")
+            } catch (e: Exception) {
+                android.util.Log.w("FastDL", "yt-dlp update failed (tried again next time): ${generateSequence(e as Throwable) { it.cause }.joinToString(" <- ") { "${it.javaClass.simpleName}: ${it.message}" }}")
+            }
+        }.apply { isDaemon = true; start() }
     }
 
     /** Never updated yet: the copy inside the app is likely too old for YouTube, so wait (up to a minute) for the update. */
@@ -72,6 +89,38 @@ object Ytdl {
 
     /** yt-dlp's cache: YouTube's decoded player challenge is kept per player version, so it isn't solved every time. */
     fun cacheDir(context: Context): String = File(context.filesDir, "yt-dlp-cache").apply { mkdirs() }.absolutePath
+
+    @Volatile var pluginPath: String? = null; private set
+
+    /**
+     * A tiny yt-dlp plugin (loaded with --plugin-dirs) that switches on yt-dlp's cache of YouTube's analysed player for
+     * QuickJS. yt-dlp has it but leaves it off; without it every lookup re-analyses the 2.5 MB player in QuickJS.
+     * Measured on a phone: that step went from 13.4 s to 2.0 s, the whole lookup from 22.5 s to 8.0 s.
+     * If yt-dlp's insides change, the plugin quietly does nothing and lookups are just slower again.
+     */
+    private fun writePlugin(context: Context): String? = runCatching {
+        val root = File(context.filesDir, "yt-dlp-plugins")
+        root.deleteRecursively() // an older layout must not linger
+        // --plugin-dirs takes a folder of plugin packages: <dir>/<package>/yt_dlp_plugins/extractor/<module>.py
+        File(root, "fastdl/yt_dlp_plugins/extractor").mkdirs()
+        File(root, "fastdl/yt_dlp_plugins/extractor/fastdl_speedups.py").writeText(
+            """
+            # Written by FastDL: keep YouTube's analysed player between runs (QuickJS takes ~13 s to redo it on a phone).
+            try:
+                from yt_dlp.extractor.youtube.jsc._builtin import quickjs as _quickjs
+                _quickjs.QuickJSJCP._ENABLE_PREPROCESSED_PLAYER_CACHE = True
+            except Exception:
+                pass
+            """.trimIndent() + "\n",
+        )
+        root.absolutePath
+    }.getOrNull()
+
+    /** What every yt-dlp run gets: the shared cache and FastDL's plugin. */
+    fun YoutubeDLRequest.withFastDLOptions(): YoutubeDLRequest = apply {
+        cachePath?.let { addOption("--cache-dir", it) }
+        pluginPath?.let { addOption("--plugin-dirs", it) }
+    }
 
     private fun isYouTube(url: String) =
         runCatching { java.net.URI(url).host }.getOrNull()?.lowercase()?.let { it.endsWith("youtube.com") || it == "youtu.be" } == true
@@ -109,7 +158,7 @@ object Ytdl {
     /** One yt-dlp lookup: its JSON answer and what it said on the side (warnings). */
     private fun lookup(context: Context, url: String, extractorArgs: String?, stallSeconds: Int = 10): Pair<String, String> {
         val request = YoutubeDLRequest(url).addOption("--no-playlist").addOption("--dump-single-json")
-            .addOption("--cache-dir", cacheDir(context))
+            .withFastDLOptions()
             // Mobile networks stall: a request that gets nothing for 10 s is retried on a new connection (which then
             // usually answers at once) instead of waiting ~30 s. Measured: one stalled lookup went from 87 s to 27 s.
             .addOption("--socket-timeout", stallSeconds)
@@ -309,7 +358,7 @@ class VideoJob(
                 addOption("-f", selector)
                 addOption("--merge-output-format", "mp4/mkv")
                 addOption("-o", File(work, "video.%(ext)s").absolutePath)
-                Ytdl.cachePath?.let { addOption("--cache-dir", it) }
+                with(Ytdl) { withFastDLOptions() }
             },
             id,
         )
@@ -390,7 +439,7 @@ class VideoJob(
             addOption("--socket-timeout", 15) // mobile networks stall: reconnect instead of waiting
             addOption("--no-mtime")
             addOption("--newline") // one progress line per update: that is what the progress callback reads
-            Ytdl.cachePath?.let { addOption("--cache-dir", it) }
+            with(Ytdl) { withFastDLOptions() }
         }
         // Video and audio come one after the other, each 0-100 %: add them up so the bar only moves forward.
         var base = 0L
