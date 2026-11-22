@@ -52,6 +52,10 @@ jobs:
           # Windows PowerShell adds "\r\n" to what it pipes into gh: drop any line breaks and spaces before decoding
           printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n\t ' | base64 -d > "$RUNNER_TEMP/release.jks"
           export FASTDL_KEYSTORE="$RUNNER_TEMP/release.jks"
+          # the same for the alias and passwords (a value piped from PowerShell ends in "\r\n")
+          export FASTDL_KEY_ALIAS="$(printf '%s' "$FASTDL_KEY_ALIAS" | tr -d '\r\n')"
+          export FASTDL_KEYSTORE_PASSWORD="$(printf '%s' "$FASTDL_KEYSTORE_PASSWORD" | tr -d '\r\n')"
+          export FASTDL_KEY_PASSWORD="$(printf '%s' "$FASTDL_KEY_PASSWORD" | tr -d '\r\n')"
           # a clear message instead of a Gradle stack trace when the password doesn't open the key
           keytool -list -keystore "$FASTDL_KEYSTORE" -storepass "$FASTDL_KEYSTORE_PASSWORD" -alias "$FASTDL_KEY_ALIAS" > /dev/null \
             || { echo "::error::ANDROID_KEYSTORE_PASSWORD doesn't open the key in ANDROID_KEYSTORE_BASE64, or the alias isn't $FASTDL_KEY_ALIAS"; exit 1; }
