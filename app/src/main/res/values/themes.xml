@@ -15,5 +15,5 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
     <color name="fastdl_bg">#0B0F14</color>
-    <color name="launcher_background">#FFFFFF</color>
+    <color name="launcher_background">#0B122F</color> <!-- the logo's own navy: the icon has no white edge -->
 </resources>
