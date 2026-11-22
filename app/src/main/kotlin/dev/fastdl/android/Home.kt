@@ -57,6 +57,15 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.view.WindowCompat
+import android.app.Activity
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -104,37 +113,103 @@ import java.io.File
 
 // ---- look: dark, speed first, every connection visible; pictures and categories for what is finished ----
 
+/** FastDL's colours, dark or light: [light] is set by [FastDLTheme] from the user's choice (Auto follows the phone). */
 internal object Pulse {
-    val Bg = Color(0xFF0B0F14)
-    val Surface = Color(0xFF141A22)
-    val Surface2 = Color(0xFF1B2330)
-    val Line = Color(0xFF263041)
-    val Text = Color(0xFFE8EDF3)
-    val Soft = Color(0xFFC5CFDB)
-    val Muted = Color(0xFF93A1B3)
-    val Accent = Color(0xFF5AC8FA)
-    val OnAccent = Color(0xFF04202B)
-    val Selected = Color(0xFF12324A)
-    val Paused = Color(0xFFFFB454)
-    val PausedBar = Color(0xFF5C6878)
-    val Error = Color(0xFFFF7A7A)
-    val Good = Color(0xFF4ADE80)
-    val Pink = Color(0xFFFF8AC8)
-    val Picture = Color(0xFF1E2A3A)
+    var light by mutableStateOf(false)
+    private fun c(dark: Long, day: Long) = Color(if (light) day else dark)
+    val Bg get() = c(0xFF0B0F14, 0xFFF6F7F9)
+    val Surface get() = c(0xFF141A22, 0xFFFFFFFF)
+    val Surface2 get() = c(0xFF1B2330, 0xFFEEF1F5)
+    val Line get() = c(0xFF263041, 0xFFDCE1E8)
+    val Text get() = c(0xFFE8EDF3, 0xFF111827)
+    val Soft get() = c(0xFFC5CFDB, 0xFF374151)
+    val Muted get() = c(0xFF93A1B3, 0xFF5B6472)
+    val Accent get() = c(0xFF5AC8FA, 0xFF0877B3)
+    val OnAccent get() = c(0xFF04202B, 0xFFFFFFFF)
+    val Selected get() = c(0xFF12324A, 0xFFE1F1FB)
+    val Paused get() = c(0xFFFFB454, 0xFFB45309)
+    val PausedBar get() = c(0xFF5C6878, 0xFF9AA3AF)
+    val Error get() = c(0xFFFF7A7A, 0xFFC62828)
+    val Good get() = c(0xFF4ADE80, 0xFF15803D)
+    val Pink get() = c(0xFFFF8AC8, 0xFFBE185D)
+    val Picture get() = c(0xFF1E2A3A, 0xFFE3E8EF)
+    val PinkSoft get() = c(0xFF3A1830, 0xFFFCE7F3)
+    val Notice get() = c(0xFF2A2214, 0xFFFFF4E0)
 }
 
-private val Scheme = darkColorScheme(
-    primary = Pulse.Accent, onPrimary = Pulse.OnAccent, secondary = Pulse.Accent, onSecondary = Pulse.OnAccent,
-    primaryContainer = Pulse.Selected, onPrimaryContainer = Pulse.Text,
-    background = Pulse.Bg, onBackground = Pulse.Text, surface = Pulse.Bg, onSurface = Pulse.Text,
-    surfaceVariant = Pulse.Surface2, onSurfaceVariant = Pulse.Muted,
-    surfaceContainerLowest = Pulse.Bg, surfaceContainerLow = Pulse.Surface, surfaceContainer = Pulse.Surface,
-    surfaceContainerHigh = Pulse.Surface2, surfaceContainerHighest = Pulse.Surface2,
-    outline = Pulse.Line, outlineVariant = Pulse.Line, error = Pulse.Error,
-)
+/** Light, Dark, or Auto (the phone's own setting); kept across restarts. */
+internal enum class ThemeChoice(val label: String) { AUTO("Auto (like the phone)"), LIGHT("Light"), DARK("Dark") }
+
+internal object Look {
+    private var loaded = false
+    var choice by mutableStateOf(ThemeChoice.AUTO)
+        private set
+
+    fun load(context: Context) {
+        if (loaded) return
+        loaded = true
+        choice = runCatching {
+            ThemeChoice.valueOf(context.getSharedPreferences("ui", Context.MODE_PRIVATE).getString("theme", "AUTO")!!)
+        }.getOrDefault(ThemeChoice.AUTO)
+    }
+
+    fun choose(context: Context, c: ThemeChoice) {
+        choice = c
+        context.getSharedPreferences("ui", Context.MODE_PRIVATE).edit().putString("theme", c.name).apply()
+    }
+}
+
+private fun scheme(light: Boolean) = run {
+    if (light) {
+        lightColorScheme(
+            primary = Pulse.Accent, onPrimary = Pulse.OnAccent, secondary = Pulse.Accent, onSecondary = Pulse.OnAccent,
+            primaryContainer = Pulse.Selected, onPrimaryContainer = Pulse.Text,
+            background = Pulse.Bg, onBackground = Pulse.Text, surface = Pulse.Bg, onSurface = Pulse.Text,
+            surfaceVariant = Pulse.Surface2, onSurfaceVariant = Pulse.Muted,
+            surfaceContainerLowest = Pulse.Bg, surfaceContainerLow = Pulse.Surface, surfaceContainer = Pulse.Surface,
+            surfaceContainerHigh = Pulse.Surface2, surfaceContainerHighest = Pulse.Surface2,
+            outline = Pulse.Line, outlineVariant = Pulse.Line, error = Pulse.Error,
+        )
+    } else {
+        darkColorScheme(
+            primary = Pulse.Accent, onPrimary = Pulse.OnAccent, secondary = Pulse.Accent, onSecondary = Pulse.OnAccent,
+            primaryContainer = Pulse.Selected, onPrimaryContainer = Pulse.Text,
+            background = Pulse.Bg, onBackground = Pulse.Text, surface = Pulse.Bg, onSurface = Pulse.Text,
+            surfaceVariant = Pulse.Surface2, onSurfaceVariant = Pulse.Muted,
+            surfaceContainerLowest = Pulse.Bg, surfaceContainerLow = Pulse.Surface, surfaceContainer = Pulse.Surface,
+            surfaceContainerHigh = Pulse.Surface2, surfaceContainerHighest = Pulse.Surface2,
+            outline = Pulse.Line, outlineVariant = Pulse.Line, error = Pulse.Error,
+        )
+    }
+}
 
 @Composable
-internal fun FastDLTheme(content: @Composable () -> Unit) = MaterialTheme(colorScheme = Scheme, content = content)
+internal fun FastDLTheme(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    Look.load(context)
+    val light = when (Look.choice) {
+        ThemeChoice.LIGHT -> true
+        ThemeChoice.DARK -> false
+        ThemeChoice.AUTO -> !isSystemInDarkTheme()
+    }
+    if (Pulse.light != light) Pulse.light = light
+    val colors = remember(light) { scheme(light) }
+    val view = LocalView.current
+    SideEffect {
+        // the status and navigation bars match the page (the see-through share window keeps its transparent ones)
+        val activity = view.context as? Activity ?: return@SideEffect
+        if (activity is ShareActivity) return@SideEffect
+        @Suppress("DEPRECATION")
+        activity.window.statusBarColor = Pulse.Bg.toArgb()
+        @Suppress("DEPRECATION")
+        activity.window.navigationBarColor = Pulse.Bg.toArgb()
+        WindowCompat.getInsetsController(activity.window, view).apply {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
+    }
+    MaterialTheme(colorScheme = colors, content = content)
+}
 
 /** A line icon from SVG path data (24 x 24), tinted by [Icon]. */
 private fun lineIcon(name: String, vararg paths: String, width: Float = 2f, filled: Boolean = false) =
@@ -175,13 +250,13 @@ private fun kindOf(name: String): Kind {
     val short = ext.uppercase().take(4).ifEmpty { "FILE" }
     return when (ext) {
         "mp4", "mkv", "webm", "avi", "mov", "flv", "m4v", "wmv", "3gp", "ts" -> Kind(short, Category.VIDEOS, Pulse.Picture, Pulse.Accent)
-        "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma" -> Kind(short, Category.MUSIC, Color(0xFF3A1830), Pulse.Pink)
+        "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma" -> Kind(short, Category.MUSIC, Pulse.PinkSoft, Pulse.Pink)
         "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "odt", "ods", "rtf", "epub" ->
-            Kind(short, Category.DOCUMENTS, Color(0xFF3A1A1E), Color(0xFFFF9A9A))
-        "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz" -> Kind(short, Category.ARCHIVES, Color(0xFF3A2A12), Pulse.Paused)
+            Kind(short, Category.DOCUMENTS, Color(if (Pulse.light) 0xFFFEE2E2 else 0xFF3A1A1E), Color(if (Pulse.light) 0xFFB91C1C else 0xFFFF9A9A))
+        "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz" -> Kind(short, Category.ARCHIVES, Color(if (Pulse.light) 0xFFFEF3C7 else 0xFF3A2A12), Pulse.Paused)
         "apk", "apks", "xapk", "exe", "msi", "dmg", "iso", "deb", "rpm", "appx", "msix" ->
-            Kind(short, Category.APPS, Color(0xFF0F3330), Color(0xFF5EEAD4))
-        else -> Kind(short, Category.OTHER, Color(0xFF1E2530), Pulse.Muted)
+            Kind(short, Category.APPS, Color(if (Pulse.light) 0xFFCCFBF1 else 0xFF0F3330), Color(if (Pulse.light) 0xFF0F766E else 0xFF5EEAD4))
+        else -> Kind(short, Category.OTHER, Color(if (Pulse.light) 0xFFE5E9F0 else 0xFF1E2530), Pulse.Muted)
     }
 }
 
@@ -291,6 +366,7 @@ internal fun Screen(
 ) {
     val rows by Downloads.rows.collectAsState()
     var adding by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf(false) }
     var category by remember { mutableStateOf<Category?>(null) }
     val active = rows.filter { it.status != Status.DONE }
     val finished = rows.filter { it.status == Status.DONE }
@@ -321,7 +397,7 @@ internal fun Screen(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            full("top") { TopBar(hasFinished = finished.isNotEmpty(), onCheckUpdates = onCheckUpdates) }
+            full("top") { TopBar(hasFinished = finished.isNotEmpty(), onCheckUpdates = onCheckUpdates, onSettings = { settings = true }) }
             if (downloading.isNotEmpty()) full("speed") { SpeedPanel(speed, downloading, history) }
             when {
                 power.saver && !power.saverDismissed -> full("power") {
@@ -354,11 +430,14 @@ internal fun Screen(
             }
         }
     }
-    if (adding) AddDialog(onDismiss = { adding = false }, onAdd = onAdd)
+    if (adding) AddLinkSheet(onDismiss = { adding = false }, onAdd = onAdd)
+    if (settings) {
+        SettingsScreen(power, onPowerAction, onCheckUpdates, hasFinished = finished.isNotEmpty(), onClose = { settings = false })
+    }
 }
 
 @Composable
-private fun TopBar(hasFinished: Boolean, onCheckUpdates: () -> Unit) {
+private fun TopBar(hasFinished: Boolean, onCheckUpdates: () -> Unit, onSettings: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(top = 10.dp, start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Image(painterResource(R.drawable.logo), contentDescription = null, modifier = Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)))
@@ -371,6 +450,7 @@ private fun TopBar(hasFinished: Boolean, onCheckUpdates: () -> Unit) {
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = Pulse.Soft) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("Settings") }, onClick = { menu = false; onSettings() })
                 DropdownMenuItem(text = { Text("Clear finished") }, enabled = hasFinished, onClick = { Downloads.clearFinished(); menu = false })
                 DropdownMenuItem(text = { Text("Check for updates") }, onClick = { menu = false; onCheckUpdates() })
             }
@@ -460,7 +540,7 @@ private fun CopiedBar(link: String, onGet: () -> Unit, onDismiss: () -> Unit) {
 
 @Composable
 private fun PowerNotice(title: String, text: String, action: String, onAction: () -> Unit, onDismiss: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF2A2214)).padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 8.dp)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Pulse.Notice).padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(BoltIcon, null, tint = Pulse.Paused, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(10.dp))
@@ -714,7 +794,13 @@ internal fun QualitySheet(url: String, onDismiss: () -> Unit) {
     val host = runCatching { java.net.URI(url).host.removePrefix("www.") }.getOrDefault(url)
     val videos = found?.items.orEmpty().filter { !it.label.startsWith("Audio") }
     val audios = found?.items.orEmpty().filter { it.label.startsWith("Audio") }
-    val choice = picked ?: videos.firstOrNull { (height(it) ?: 0) in 1..1080 } ?: found?.items?.firstOrNull()
+    // the first choice is the quality set in Settings (the highest up to it; "audio": audio only)
+    val preferred = when (Prefs.quality) {
+        "audio" -> audios.firstOrNull()
+        "best" -> videos.firstOrNull()
+        else -> videos.firstOrNull { (height(it) ?: 0) in 1..(Prefs.quality.toIntOrNull() ?: 1080) }
+    }
+    val choice = picked ?: preferred ?: videos.firstOrNull() ?: found?.items?.firstOrNull()
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Pulse.Surface, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             // the choices scroll; the Download button below stays in view
@@ -725,7 +811,7 @@ internal fun QualitySheet(url: String, onDismiss: () -> Unit) {
                 Thumb(found?.thumbnail, null, kindOf("video.mp4"), Modifier.fillMaxSize(), corner = 18.dp, big = true)
                 if (found != null && found.duration > 0) {
                     Text(
-                        duration(found.duration), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Pulse.Text,
+                        duration(found.duration), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White, // on a dark strip in both themes
                         modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp).clip(RoundedCornerShape(6.dp))
                             .background(Color(0xCC05080B)).padding(horizontal = 7.dp, vertical = 2.dp),
                     )
@@ -815,7 +901,7 @@ private fun QualityTile(q: Quality, selected: Boolean, modifier: Modifier, onCli
 private fun AudioTile(q: Quality, selected: Boolean, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(16.dp))
-            .background(if (selected) Color(0xFF3A1830) else Pulse.Surface2)
+            .background(if (selected) Pulse.PinkSoft else Pulse.Surface2)
             .border(2.dp, if (selected) Pulse.Pink else Color.Transparent, RoundedCornerShape(16.dp))
             .clickable(onClickLabel = "Choose audio only", onClick = onClick).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,

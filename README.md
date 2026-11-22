@@ -1,10 +1,10 @@
 # FastDL for Android
 
-The Android companion to [FastDL for Windows](https://github.com/Usman-akram-2003/FastDL) (its own repository). Version 0.4:
+The Android companion to [FastDL for Windows](https://github.com/Usman-akram-2003/FastDL) (its own repository). Version 0.5:
 files, videos and torrents over many connections, pause and resume, Share → FastDL, a built-in browser that spots
-videos, a dark speed-first look.
+videos, light and dark themes.
 
-## What works in 0.4
+## What works in 0.5
 
 - **Fast file downloads**: several connections per file; a connection that finishes takes half of the biggest piece
   left (the Windows engine's approach). Connections are kept alive between pieces. One failing connection doesn't
@@ -14,6 +14,11 @@ videos, a dark speed-first look.
 - **The screen**: total speed with a live graph; each download's bar shows its 8 connections filling the file side by
   side; video thumbnails; finished files in a grid with categories (Videos, Music, Documents, Apps, Archives). A link
   you copied is offered at the top. A notice says when Battery saver is slowing downloads down.
+- **Light, Dark or Auto** (follows the phone), in Settings.
+- **Settings** (⋮ → Settings): theme; downloads at once (1-5); connections per file (4, 8, 16) and adding more while it
+  helps; the video quality the menu picks first; battery status; version, yt-dlp version, Check for updates.
+- **Add link**: a sheet that recognises each pasted link (video, torrent, file or page) before anything starts, and
+  takes several at once, one per line (videos among them get the quality chosen in Settings).
 - **Videos** from YouTube and other video sites: a quality menu (sizes included), video + audio fetched over 8
   connections each and joined by ffmpeg; audio only for songs. yt-dlp runs on the phone
   ([youtubedl-android](https://github.com/JunkFood02/youtubedl-android): Python, ffmpeg, QuickJS for YouTube).

@@ -381,7 +381,9 @@ class VideoJob(
     @Volatile private var discarded = false
 
     private val work get() = File(dir, "video-$id")
-    private val name get() = "${title.replace(Regex("""[\\/:*?"<>|\x00-\x1f]"""), "_").take(120)}.${quality.ext}"
+    // A video added among several links has no title yet (yt-dlp finds it): shown by its site until then.
+    private val name get() = title.ifBlank { "Video from " + (runCatching { java.net.URI(url).host?.removePrefix("www.") }.getOrNull() ?: "the web") }
+        .replace(Regex("""[\\/:*?"<>|\x00-\x1f]"""), "_").take(120) + ".${quality.ext}"
 
     override fun snapshot(): Info {
         val streams = parts
@@ -489,7 +491,8 @@ class VideoJob(
                 }
                 .maxByOrNull { it.length() }
                 ?.let { found -> // named after the video, not "video.mp4"
-                    val named = File(work, "${title.replace(Regex("""[\\/:*?"<>|\x00-\x1f]"""), "_").take(120)}.${found.extension}")
+                    // no title (added among several links): yt-dlp already named it after the video's real title
+                    val named = if (title.isBlank()) found else File(work, "${title.replace(Regex("""[\\/:*?"<>|\x00-\x1f]"""), "_").take(120)}.${found.extension}")
                     if (found == named || found.renameTo(named)) named else found
                 }
                 ?: throw IllegalStateException("yt-dlp finished but left no file")

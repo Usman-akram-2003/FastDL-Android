@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -110,7 +111,7 @@ private fun BrowserScreen(start: String, onClose: () -> Unit) {
 
     BackHandler { if (web?.canGoBack() == true) web?.goBack() else onClose() }
 
-    Column(Modifier.fillMaxSize().background(Pulse.Bg)) {
+    Column(Modifier.fillMaxSize().background(Pulse.Bg).systemBarsPadding()) { // clear of the status and navigation bars (Android 15 draws edge to edge)
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Close the browser", tint = Pulse.Soft) }
             OutlinedTextField(

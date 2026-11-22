@@ -29,11 +29,10 @@ data class DownloadRow(
 )
 
 /**
- * The download list: starts up to [MAX_ACTIVE] at a time, publishes finished files to Downloads/FastDL, and remembers
+ * The download list: starts up to [Prefs.maxActive] at a time, publishes finished files to Downloads/FastDL, and remembers
  * unfinished ones across app restarts (their progress itself is in the engine's .fdl files).
  */
 object Downloads {
-    private const val MAX_ACTIVE = 3
 
     private lateinit var app: Context
     internal val client by lazy {
@@ -78,6 +77,7 @@ object Downloads {
     fun init(context: Context) {
         if (::app.isInitialized) return
         app = context.applicationContext
+        Prefs.load(app) // the Settings screen's choices: downloads at once, connections, video quality
         typicalSpeed = app.getSharedPreferences("ui", Context.MODE_PRIVATE).getLong("speed", 0)
         workers.execute { runCatching { Ytdl.init(app) } } // unpack yt-dlp's Python now, not when the first video is shared
         restore()
@@ -152,7 +152,7 @@ object Downloads {
     /** A file: 8 connections, growing to 16 while that makes it faster; fewer where the site is known to refuse more. */
     private fun fileDownload(id: String, url: String, headers: Map<String, String> = emptyMap()): Download {
         val limit = siteLimit(hostOf(url))
-        return Download(id, url, dir, client, connections = limit ?: 8, headers = headers, grow = limit == null)
+        return Download(id, url, dir, client, connections = limit ?: Prefs.connections, headers = headers, grow = limit == null && Prefs.grow)
     }
 
     // ---- continue by itself when the internet comes back ----
@@ -228,13 +228,13 @@ object Downloads {
 
     private val queuedAgain = HashSet<String>() // paused/failed ones the user asked to continue
 
-    /** Start waiting downloads while fewer than MAX_ACTIVE run. */
+    /** Start waiting downloads while fewer than Prefs.maxActive run. */
     private fun kick() {
         val toStart = synchronized(this) {
             val waiting = items.values.filter {
                 it.d.id !in running && (it.d.status == Status.QUEUED && it.held == null || it.d.id in queuedAgain)
             }
-            waiting.take(maxOf(0, MAX_ACTIVE - running.size)).onEach {
+            waiting.take(maxOf(0, Prefs.maxActive - running.size)).onEach {
                 running.add(it.d.id)
                 queuedAgain.remove(it.d.id)
             }
