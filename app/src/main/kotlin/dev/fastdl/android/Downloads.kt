@@ -36,18 +36,32 @@ object Downloads {
     private const val MAX_ACTIVE = 3
 
     private lateinit var app: Context
-    internal val client = OkHttpClient.Builder()
+    internal val client by lazy {
+        OkHttpClient.Builder()
+        // HTTP/1.1 only: over HTTP/2 (YouTube, most CDNs) all "8 connections" would share ONE connection to the server,
+        // and splitting the file would gain little. 1.1 gives each its own, which is the point of FastDL.
+        // (measured on a phone, YouTube 480p: the same speed either way there, ~7 MB/s; the mobile line was the limit)
+        .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+        .connectionPool(okhttp3.ConnectionPool(48, 5, TimeUnit.MINUTES)) // 3 downloads x 16 connections, kept warm
         .connectTimeout(15, TimeUnit.SECONDS)
         // A connection that receives nothing for 12 s is dropped and its piece continues on a fresh one (mobile
         // networks stall for 10-20 s at a time; waiting 30 s left the whole download standing still).
         .readTimeout(12, TimeUnit.SECONDS)
         .build()
+    }
     private val workers = Executors.newCachedThreadPool()
     private val ticker = Executors.newSingleThreadScheduledExecutor()
 
     private class Item(val d: Task) {
         @Volatile var saved: Saved? = null
         @Volatile var publishing = false
+        /** Paused or failed before the app last closed: shown so, and not started until the user (or a returning network) says. */
+        @Volatile var held: Status? = null
+        @Volatile var heldError: String? = null
+        /** When it last failed (for "resume when the internet is back"). */
+        @Volatile var failedAt = 0L
+        /** Sent with every request (from the built-in browser: its cookies and the page it came from). */
+        var headers: Map<String, String> = emptyMap()
         var lastDone = 0L
         var lastTime = 0L
         var speed = 0L
@@ -67,22 +81,43 @@ object Downloads {
         typicalSpeed = app.getSharedPreferences("ui", Context.MODE_PRIVATE).getLong("speed", 0)
         workers.execute { runCatching { Ytdl.init(app) } } // unpack yt-dlp's Python now, not when the first video is shared
         restore()
+        watchNetwork()
         ticker.scheduleWithFixedDelay({ refresh() }, 0, 500, TimeUnit.MILLISECONDS)
     }
 
     private val dir: File get() = File(app.getExternalFilesDir(null) ?: app.filesDir, "downloads")
 
-    /** Returns false for something that isn't an http(s) link. */
-    fun add(url: String): Boolean {
+    /** Returns false for something that isn't an http(s) or magnet link. Torrents (magnet, .torrent) go to aria2c. */
+    fun add(url: String, headers: Map<String, String> = emptyMap()): Boolean {
         val clean = url.trim()
-        if (!Regex("""(?i)^https?://\S+$""").matches(clean)) return false
+        if (!Regex("""(?i)^(https?://|magnet:\?)\S+$""").matches(clean)) return false
         synchronized(this) {
             val id = UUID.randomUUID().toString().take(8)
-            items[id] = Item(Download(id, clean, dir, client))
+            items[id] = Item(if (isTorrent(clean)) TorrentJob(id, clean, dir, app) else fileDownload(id, clean, headers)).also { it.headers = headers }
             save()
         }
         kick()
         return true
+    }
+
+    /**
+     * A link from a site that isn't a known video site: one quick request tells whether it is a file (download it,
+     * [onFile]) or a web page ([onPage]: yt-dlp then looks for a video on it, which works on thousands of sites).
+     * Both callbacks run on the main thread. Unreachable links go the file way and show their error there.
+     */
+    fun checkLink(url: String, onFile: () -> Unit, onPage: () -> Unit) {
+        workers.execute {
+            // twice: a slow site's first answer can time out, and a page taken for a file only fails later
+            var problem: Throwable? = null
+            for (attempt in 1..2) {
+                problem = runCatching { dev.fastdl.engine.probe(client, url) }.exceptionOrNull()
+                if (problem == null || problem is dev.fastdl.engine.WebPageException) break
+                android.util.Log.w("FastDL", "link check $attempt failed: $problem")
+            }
+            val page = problem is dev.fastdl.engine.WebPageException
+            if (!page) add(url)
+            android.os.Handler(android.os.Looper.getMainLooper()).post { if (page) onPage() else onFile() }
+        }
     }
 
     /** A video in the quality the user picked (from [Ytdl.qualities]). */
@@ -93,6 +128,58 @@ object Downloads {
             save()
         }
         kick()
+    }
+
+    // ---- how many connections each site accepts (learned; forgotten after a week, sites change) ----
+    private const val WEEK = 7 * 24 * 60 * 60 * 1000L
+
+    private fun hostOf(url: String) = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull().orEmpty()
+
+    private fun siteLimit(host: String): Int? {
+        val o = runCatching { JSONObject(app.getSharedPreferences("ui", Context.MODE_PRIVATE).getString("limits", "{}")!!) }.getOrNull()
+            ?.optJSONObject(host) ?: return null
+        return o.optInt("n").takeIf { it > 0 && System.currentTimeMillis() - o.optLong("at") < WEEK }
+    }
+
+    private fun rememberLimit(host: String, n: Int) {
+        val prefs = app.getSharedPreferences("ui", Context.MODE_PRIVATE)
+        val all = runCatching { JSONObject(prefs.getString("limits", "{}")!!) }.getOrDefault(JSONObject())
+        all.put(host, JSONObject().put("n", n).put("at", System.currentTimeMillis()))
+        prefs.edit().putString("limits", all.toString()).apply()
+        android.util.Log.i("FastDL", "$host accepts $n connections: its next downloads start with that many")
+    }
+
+    /** A file: 8 connections, growing to 16 while that makes it faster; fewer where the site is known to refuse more. */
+    private fun fileDownload(id: String, url: String, headers: Map<String, String> = emptyMap()): Download {
+        val limit = siteLimit(hostOf(url))
+        return Download(id, url, dir, client, connections = limit ?: 8, headers = headers, grow = limit == null)
+    }
+
+    // ---- continue by itself when the internet comes back ----
+    @Volatile private var lostAt = 0L
+
+    private fun watchNetwork() {
+        val cm = app.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: android.net.Network) {
+                lostAt = System.currentTimeMillis()
+            }
+
+            override fun onAvailable(network: android.net.Network) {
+                // Downloads that failed on the network around the time it went away (a tunnel, Wi-Fi <-> mobile data)
+                // continue now. One that failed while the network was fine stays failed: retrying can't help it.
+                val lost = lostAt
+                if (lost == 0L) return
+                val again = synchronized(this@Downloads) {
+                    items.values.filter { it.failedAt >= lost - 120_000 && (it.d.retryable || it.held == Status.ERROR && it.failedAt > 0) }
+                        .onEach { queuedAgain.add(it.d.id); it.held = null }
+                }
+                if (again.isNotEmpty()) {
+                    android.util.Log.i("FastDL", "network back: continuing ${again.size} download(s)")
+                    kick()
+                }
+            }
+        })
     }
 
     /** Finished ones off the list (their files stay in Downloads). */
@@ -106,9 +193,13 @@ object Downloads {
     }
 
     fun resume(id: String) {
-        val d = synchronized(this) { items[id] }?.d ?: return
-        if (d.status == Status.PAUSED || d.status == Status.ERROR) {
-            synchronized(this) { queuedAgain.add(id) }
+        val item = synchronized(this) { items[id] } ?: return
+        val d = item.d
+        if (d.status == Status.PAUSED || d.status == Status.ERROR || item.held != null) {
+            synchronized(this) {
+                item.held = null
+                queuedAgain.add(id)
+            }
             kick()
         }
     }
@@ -141,7 +232,7 @@ object Downloads {
     private fun kick() {
         val toStart = synchronized(this) {
             val waiting = items.values.filter {
-                it.d.id !in running && (it.d.status == Status.QUEUED || it.d.id in queuedAgain)
+                it.d.id !in running && (it.d.status == Status.QUEUED && it.held == null || it.d.id in queuedAgain)
             }
             waiting.take(maxOf(0, MAX_ACTIVE - running.size)).onEach {
                 running.add(it.d.id)
@@ -164,6 +255,8 @@ object Downloads {
                         ((item.d as? Download)?.let { ", ${it.reconnects} slow connection(s) replaced" } ?: "") +
                         (s.error?.let { ", error: $it" } ?: ""))
                     if (item.d.status == Status.DONE) publish(item)
+                    if (item.d.status == Status.ERROR) item.failedAt = System.currentTimeMillis()
+                    (item.d as? Download)?.limitedTo?.let { rememberLimit(hostOf(item.d.url), it) }
                 } finally {
                     synchronized(this) {
                         running.remove(item.d.id)
@@ -177,6 +270,17 @@ object Downloads {
     }
 
     private fun publish(item: Item) {
+        (item.d as? TorrentJob)?.result?.let { result ->
+            item.publishing = true
+            try {
+                item.saved = publishTorrent(app, result)
+            } catch (e: Exception) {
+                item.saved = Saved(result.path, null, mimeOf(result.name))
+            } finally {
+                item.publishing = false
+            }
+            return
+        }
         val file = item.d.snapshot().file ?: return
         item.publishing = true
         try {
@@ -207,8 +311,9 @@ object Downloads {
                 item.lastTime = now
                 val name = s.name ?: s.url.substringBefore('?').substringAfterLast('/').ifEmpty { s.url }
                 val saved = if (item.publishing) null else item.saved
+                val held = item.held
                 DownloadRow(
-                    s.id, s.url, name, s.status, s.done, s.size, item.speed, s.error,
+                    s.id, s.url, name, held ?: s.status, s.done, s.size, item.speed, if (held == Status.ERROR) item.heldError else s.error,
                     saved?.label, saved?.uri, saved?.mime ?: mimeOf(name), s.parts, s.connections, (item.d as? VideoJob)?.thumbnail,
                 )
             }
@@ -229,6 +334,14 @@ object Downloads {
         val arr = JSONArray()
         items.values.filter { it.d.status != Status.DONE }.forEach {
             val o = JSONObject().put("id", it.d.id).put("url", it.d.url)
+            // paused and failed ones stay so after a restart (they used to start again by themselves)
+            when (it.held ?: it.d.status) {
+                Status.PAUSED -> o.put("state", "paused")
+                Status.ERROR -> o.put("state", "failed").put("error", it.heldError ?: it.d.snapshot().error.orEmpty())
+                else -> {}
+            }
+            if (it.d is TorrentJob) o.put("torrent", true)
+            if (it.headers.isNotEmpty()) o.put("headers", JSONObject(it.headers)) // the browser's cookies and referrer
             val v = it.d as? VideoJob
             if (v != null) {
                 val q = v.quality
@@ -246,17 +359,25 @@ object Downloads {
             val o = arr.getJSONObject(i)
             val id = o.getString("id")
             val url = o.getString("url")
+            val savedHeaders = o.optJSONObject("headers")?.let { h -> h.keys().asSequence().associateWith { h.getString(it) } }.orEmpty()
             // QUEUED: kick() starts it again; files resume from their .fdl, videos from yt-dlp's .part files
             items[id] = Item(
                 if (o.has("title")) {
                     val q = Quality(o.getString("label"), o.getString("format").ifEmpty { null }, o.getString("ext"),
                         o.getLong("size").takeIf { it >= 0 }, false)
                     VideoJob(id, url, o.getString("title"), q, dir, thumbnail = o.optString("thumb").ifEmpty { null })
+                } else if (o.optBoolean("torrent")) {
+                    TorrentJob(id, url, dir, app)
                 } else {
-                    Download(id, url, dir, client)
+                    fileDownload(id, url, savedHeaders)
                 },
             )
+            items[id]!!.apply {
+                headers = savedHeaders
+                held = when (o.optString("state")) { "paused" -> Status.PAUSED; "failed" -> Status.ERROR; else -> null }
+                heldError = o.optString("error").ifEmpty { null }
+            }
         }
-        if (items.isNotEmpty()) kick()
+        if (items.values.any { it.held == null }) kick()
     }
 }

@@ -322,6 +322,76 @@ class DownloadTest {
     }
 
     @Test
+    fun moreConnectionsAreAddedWhileTheyMakeItFaster() {
+        val body = ByteArray(40 * 1024 * 1024) { (it % 251).toByte() }
+        val url = rangeServer(body, delayMs = { 25L }) // each connection is held to ~2.5 MB/s: more of them help
+        val (old, oldLeft) = Download.SLOW_SCALE to Download.GROW_MIN_LEFT
+        Download.SLOW_SCALE = 0.1
+        Download.GROW_MIN_LEFT = 4L shl 20
+        try {
+            val d = Download("g", url, dir, client, 8, grow = true)
+            d.run()
+            assertEquals(Status.DONE, d.status, d.error)
+            assertContentEquals(body, d.file!!.readBytes())
+            assertTrue(d.peakConnections > 8, "grew past 8: ${d.peakConnections}")
+            assertTrue(d.peakConnections <= Download.MAX_CONNECTIONS)
+        } finally {
+            Download.SLOW_SCALE = old
+            Download.GROW_MIN_LEFT = oldLeft
+        }
+    }
+
+    @Test
+    fun aSiteThatAllowsFewConnectionsGetsThatMany() {
+        val body = ByteArray(16 * 1024 * 1024) { (it % 249).toByte() }
+        val busy = java.util.concurrent.atomic.AtomicInteger()
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        servers += http
+        http.createContext("/") { ex ->
+            val range = ex.requestHeaders.getFirst("Range")!!
+            val (a, b) = Regex("""bytes=(\d+)-(\d+)""").matchEntire(range)!!.destructured
+            if (range != "bytes=0-0" && busy.incrementAndGet() > 3) { // 3 at a time per visitor
+                busy.decrementAndGet()
+                ex.sendResponseHeaders(503, -1)
+                ex.close()
+                return@createContext
+            }
+            try {
+                val from = a.toInt()
+                val to = minOf(b.toInt(), body.size - 1)
+                ex.responseHeaders.add("Content-Range", "bytes $from-$to/${body.size}")
+                ex.sendResponseHeaders(206, (to - from + 1).toLong())
+                ex.responseBody.use { out ->
+                    var i = from
+                    while (i <= to) {
+                        val n = minOf(65536, to - i + 1)
+                        out.write(body, i, n)
+                        i += n
+                        Thread.sleep(3)
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                if (range != "bytes=0-0") busy.decrementAndGet()
+                ex.close()
+            }
+        }
+        http.executor = Executors.newCachedThreadPool()
+        http.start()
+        val oldWait = Download.FAIL_WAIT_MS
+        Download.FAIL_WAIT_MS = 10
+        try {
+            val d = download("http://127.0.0.1:${http.address.port}/few.bin", connections = 8)
+            d.run()
+            assertEquals(Status.DONE, d.status, d.error)
+            assertContentEquals(body, d.file!!.readBytes())
+            assertTrue(d.limitedTo != null && d.limitedTo!! <= 3, "limited to what works: ${d.limitedTo}")
+        } finally {
+            Download.FAIL_WAIT_MS = oldWait
+        }
+    }
+
+    @Test
     fun serversThatRefuseLibraryNamesStillServeFastDL() {
         val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         servers += http

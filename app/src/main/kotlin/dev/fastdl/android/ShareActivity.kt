@@ -21,15 +21,26 @@ class ShareActivity : ComponentActivity() {
                 Toast.makeText(this, "No web link found in what was shared", Toast.LENGTH_LONG).show()
                 finish()
             }
-            isVideoSite(link) -> setContent {
-                FastDLTheme {
-                    QualitySheet(link, onDismiss = { finish() })
-                }
-            }
-            else -> {
-                if (Downloads.add(link)) Toast.makeText(this, "Downloading in FastDL", Toast.LENGTH_SHORT).show()
+            isTorrent(link) -> {
+                if (Downloads.add(link)) Toast.makeText(this, "Torrent added to FastDL", Toast.LENGTH_SHORT).show()
                 finish()
             }
+            isVideoSite(link) -> showQualities(link)
+            // another site: a file starts downloading; a web page gets the quality sheet (yt-dlp looks for its video)
+            else -> Downloads.checkLink(
+                link,
+                onFile = {
+                    Toast.makeText(this, "Downloading in FastDL", Toast.LENGTH_SHORT).show()
+                    finish()
+                },
+                onPage = { showQualities(link) },
+            )
+        }
+    }
+
+    private fun showQualities(link: String) = setContent {
+        FastDLTheme {
+            QualitySheet(link, onDismiss = { finish() })
         }
     }
 
@@ -45,6 +56,6 @@ class ShareActivity : ComponentActivity() {
             Intent.ACTION_VIEW -> intent.dataString
             else -> null
         } ?: return null
-        return Regex("""https?://\S+""").find(text)?.value
+        return Regex("""(?i)(https?://|magnet:\?)\S+""").find(text)?.value
     }
 }

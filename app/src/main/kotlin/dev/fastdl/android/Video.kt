@@ -114,10 +114,57 @@ object Ytdl {
                 _quickjs.QuickJSJCP._ENABLE_PREPROCESSED_PLAYER_CACHE = True
             except Exception:
                 pass
+
+            # Written by FastDL: sites whose address from the phone's DNS can't be reached (seen on a mobile network: a
+            # CDN node that never answered) are looked up at Cloudflare's public DNS instead. FastDL lists them in
+            # DOH_HOSTS after such a timeout; everything else uses the phone's DNS as usual.
+            import json as _json, socket as _socket, urllib.request as _request
+            _DOH_HOSTS = '${dohFile(context).absolutePath}'
+            _system_getaddrinfo = _socket.getaddrinfo
+            _found = {}
+
+            def _listed(host):
+                try:
+                    with open(_DOH_HOSTS) as f:
+                        return host in {line.strip() for line in f}
+                except OSError:
+                    return False
+
+            def _public_dns(host):
+                if host not in _found:
+                    req = _request.Request('https://1.1.1.1/dns-query?name=%s&type=A' % host, headers={'Accept': 'application/dns-json'})
+                    with _request.urlopen(req, timeout=6) as r:
+                        _found[host] = [a['data'] for a in _json.load(r).get('Answer', []) if a.get('type') == 1]
+                return _found[host]
+
+            def _getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+                if isinstance(host, str) and _listed(host):
+                    try:
+                        ips = _public_dns(host)
+                        if ips:
+                            return [(_socket.AF_INET, type or _socket.SOCK_STREAM, proto or 6, '', (ip, int(port or 0))) for ip in ips]
+                    except Exception:
+                        pass
+                return _system_getaddrinfo(host, port, family, type, proto, flags)
+
+            _socket.getaddrinfo = _getaddrinfo
             """.trimIndent() + "\n",
         )
         root.absolutePath
     }.getOrNull()
+
+    /** Hosts yt-dlp looks up at a public DNS (see the plugin), one per line. */
+    private fun dohFile(context: Context) = File(context.filesDir, "doh-hosts.txt")
+
+    /** yt-dlp timed out on [url]'s site: from now on its address comes from a public DNS. False if it already did. */
+    private fun usePublicDns(context: Context, url: String): Boolean {
+        val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull() ?: return false
+        val file = dohFile(context)
+        if (file.isFile && host in file.readLines()) return false
+        file.appendText(host + "\n")
+        android.util.Log.i("FastDL", "$host: no answer through the phone's DNS address, using a public DNS for it")
+        return true
+    }
 
     /** What every yt-dlp run gets: the shared cache and FastDL's plugin. */
     fun YoutubeDLRequest.withFastDLOptions(): YoutubeDLRequest = apply {
@@ -233,12 +280,26 @@ object Ytdl {
         // The HLS manifest is skipped too (one more round trip, no extra quality).
         // The full lookup starts right now too, side by side: its links are usually ready soon after the menu.
         if (youtube) prepare(context, url)
-        val (json, _) = lookup(context, url, if (youtube) "youtube:skip=hls;player_skip=js" else null)
-        val info = JSONObject(json)
+        // Other sites: 20 s per stall, not 10. Ordinary web pages are often slow to send (one took 8 s on a PC), and the
+        // 10 s that suits YouTube's lookups made such pages time out on a phone.
+        val args = if (youtube) "youtube:skip=hls;player_skip=js" else null
+        val stall = if (youtube) 10 else 20
+        val (json, _) = try {
+            lookup(context, url, args, stallSeconds = stall)
+        } catch (e: Exception) {
+            // the site's address from the phone's DNS didn't answer: once more, with its address from a public DNS
+            if ("timed out" in e.message.orEmpty() && usePublicDns(context, url)) lookup(context, url, args, stallSeconds = stall) else throw e
+        }
+        var info = JSONObject(json)
+        // A web page with several videos comes back as a list ("entries"): the menu offers the first one that has any.
+        info.optJSONArray("entries")?.let { e ->
+            (0 until e.length()).mapNotNull { e.optJSONObject(it) }.firstOrNull { (it.optJSONArray("formats")?.length() ?: 0) > 0 }
+                ?.let { first -> info = first.apply { if (optString("title").isEmpty()) put("title", JSONObject(json).optString("title")) } }
+        }
         val keep = if (youtube) {
             null // the download takes the full lookup started above
         } else {
-            File(context.cacheDir, "info-${url.hashCode().toUInt()}.json").apply { writeText(json) }
+            File(context.cacheDir, "info-${url.hashCode().toUInt()}.json").apply { writeText(info.toString()) }
         }
         val duration = info.optDouble("duration", 0.0).takeIf { !it.isNaN() } ?: 0.0
         val arr = info.optJSONArray("formats") ?: JSONArray()
@@ -265,6 +326,13 @@ object Ytdl {
         }
         audio.maxByOrNull { (if (it.ext == "m4a") 1_000_000.0 else 0.0) + it.abr }?.let { a ->
             items += Quality("Audio only, ${a.abr.toInt()} kbps", a.id, a.ext, a.size, a.approx)
+        }
+        // Plain video files on a web page often come without a resolution: offer the file itself (mp4 first), which
+        // FastDL's engine then downloads over several connections like any file.
+        if (best.isEmpty()) {
+            formats.filter { !it.isAudioOnly && it.id.isNotEmpty() }.maxWithOrNull(compareBy<Fmt>({ it.ext == "mp4" }, { it.size ?: 0L }))?.let { v ->
+                items.add(0, Quality("Original video", v.id, v.ext, v.size, v.approx))
+            }
         }
         if (items.isEmpty()) items += Quality("Best quality", null, info.optString("ext", "mp4"), null, false)
         return VideoMenu(
@@ -304,6 +372,7 @@ class VideoJob(
     val thumbnail: String? = null,
 ) : Task {
     @Volatile override var status = Status.QUEUED; private set
+    override val retryable: Boolean get() = status == Status.ERROR && error?.startsWith("Can't reach") == true
     @Volatile private var done = 0L
     @Volatile private var size: Long? = quality.size
     @Volatile private var error: String? = null

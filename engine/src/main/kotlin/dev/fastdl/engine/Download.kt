@@ -38,6 +38,8 @@ interface Task {
     fun pause()
     fun discard()
     fun snapshot(): Info
+    /** It failed on the network (not a refusal): worth trying again once the connection is back. */
+    val retryable: Boolean get() = false
 }
 
 /** A piece still to download: [start] is the next byte, [end] the last. Another connection can take its back half. */
@@ -60,7 +62,14 @@ class Download(
     private val headers: Map<String, String> = emptyMap(),
     /** Save under this name instead of the server's (a video's stream parts need the names yt-dlp expects). */
     private val fileName: String? = null,
+    /** Add connections (up to [MAX_CONNECTIONS]) while each step makes the whole download faster. */
+    private val grow: Boolean = false,
 ) : Task {
+    /** The server refused extra connections: this many work (the app remembers it for the site). Null = no limit seen. */
+    @Volatile var limitedTo: Int? = null; private set
+    /** Most connections used at once. */
+    @Volatile var peakConnections = 0; private set
+    override val retryable: Boolean get() = status == Status.ERROR && transient
     @Volatile override var status = Status.QUEUED; private set
     /** Most bytes one request asks for (null = the whole piece). */
     @Volatile var rangeCap: Long? = null
@@ -245,6 +254,9 @@ class Download(
                     saved = now
                 }
                 if (owned.isEmpty()) break
+                peakConnections = maxOf(peakConnections, owned.size)
+                limitIfRefused(owned.values.count { it.second.receiving })
+                if (grow) growIfFaster(now)
                 replaceSlow(now, began, owned.values.map { it.second })
                 Thread.sleep(100)
             }
@@ -292,6 +304,64 @@ class Download(
             c.v = -1.0
             restarted = now
             reconnects++
+        }
+    }
+
+    /** Extra connections the server refused (429, 503, connection refused / reset) while others were receiving. */
+    private val refusals = java.util.concurrent.atomic.AtomicInteger()
+    private val receivingNow = java.util.concurrent.atomic.AtomicInteger()
+
+    /**
+     * Some servers allow only a few connections per visitor and refuse or drop the rest (and a few block the visitor for
+     * a while if pushed). After 3 such refusals the download keeps to the connections that work, at least 2, and
+     * [limitedTo] tells the app, which starts this site's next downloads with that many.
+     */
+    private fun limitIfRefused(receiving: Int) {
+        if (refusals.get() < 3 || receiving == 0) return
+        refusals.set(0)
+        val keep = maxOf(2, receiving)
+        if (keep < connections) {
+            connections = keep
+            limitedTo = keep
+            growing = false
+        }
+    }
+
+    // growIfFaster's state: the speed measured with the current number of connections, and when that window began
+    private var growing = true
+    private var windowStart = 0L
+    private var windowDone = 0L
+    private var lastSpeed = -1.0
+
+    /**
+     * More connections help when each one is held back (per-connection limits, a congested node) but not when the line
+     * itself is full. So: measure 5 s, add 2 connections, measure again; keep going while each step is 15 % faster,
+     * otherwise step back and stop. Only for big files (32 MB+ left) and up to [MAX_CONNECTIONS].
+     */
+    private fun growIfFaster(now: Long) {
+        if (!growing) return
+        if (windowStart == 0L) {
+            windowStart = now
+            windowDone = done
+            return
+        }
+        if (now - windowStart < 5000 * SLOW_SCALE) return
+        val speed = (done - windowDone) * 1000.0 / (now - windowStart)
+        windowStart = now
+        windowDone = done
+        when {
+            lastSpeed < 0 || speed > lastSpeed * 1.15 -> {
+                lastSpeed = speed
+                if (connections + 2 > MAX_CONNECTIONS || left() < GROW_MIN_LEFT) {
+                    growing = false
+                } else {
+                    connections += 2
+                }
+            }
+            else -> { // the last 2 didn't help: back to what was enough, and stop trying
+                connections = maxOf(2, connections - 2)
+                growing = false
+            }
         }
     }
 
@@ -356,6 +426,7 @@ class Download(
                     val src = r.body!!.byteStream()
                     val buf = ByteArray(64 * 1024)
                     c.receiving = true
+                    receivingNow.incrementAndGet()
                     while (!stop.get() && seg.start <= minOf(seg.end, end)) {
                         if (c.restart) {
                             c.restart = false
@@ -391,6 +462,12 @@ class Download(
                     return
                 }
                 lastError = e
+                val refused = code == 429 || code == 503 || e is java.net.ConnectException ||
+                    (e is java.net.SocketException && e.message.orEmpty().contains("reset", ignoreCase = true))
+                if (refused && receivingNow.get() > 0) {
+                    refusals.incrementAndGet() // the others work: this site limits connections per visitor
+                    if (active > connections) return // a limit was set: this one steps back, its piece goes to the others
+                }
                 if (seg.start > before) {
                     fails = 0 // it was working, the connection just dropped
                 } else {
@@ -398,6 +475,7 @@ class Download(
                     if (fails < 6) sleepUnlessStopped(minOf(1L shl fails, 15L) * FAIL_WAIT_MS)
                 }
             } finally {
+                if (c.receiving) receivingNow.decrementAndGet()
                 c.receiving = false
             }
         }
@@ -438,6 +516,10 @@ class Download(
         @JvmStatic var SLOW_SCALE = 1.0
         /** A failing connection waits 2, 4, 8, 15, 15 times this before trying again (tests shrink it). */
         @JvmStatic var FAIL_WAIT_MS = 1000L
+        /** The most connections [grow] goes up to. */
+        @JvmStatic var MAX_CONNECTIONS = 16
+        /** [grow] only while at least this much is left (a small rest is over before more connections pay off). */
+        @JvmStatic var GROW_MIN_LEFT = 32L shl 20
 
         /** A free name in [dir], or the half-finished one for this same [url] (resume). */
         fun pickDest(dir: File, name: String, url: String): File {

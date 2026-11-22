@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- notice when the connection comes back, to continue downloads that failed while it was gone -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -31,6 +33,12 @@
 
         <!-- Links from other apps: a see-through window over that app (only the quality sheet, or a short message),
              in its own task so the full FastDL screen doesn't come up and Back returns to where the user was. -->
+        <!-- FastDL's own browser (Home: globe button): spots videos on pages, takes a site's download links -->
+        <activity
+            android:name=".BrowserActivity"
+            android:exported="false"
+            android:theme="@style/Theme.FastDL"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
         <activity
             android:name=".ShareActivity"
             android:exported="true"
@@ -51,6 +59,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="http" />
                 <data android:scheme="https" />
+            </intent-filter>
+            <!-- magnet links: "Open with FastDL" from a browser or any app -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="magnet" />
             </intent-filter>
             <!-- Links to files: browsers and apps that hand a download to another app ("external download manager",
                  "Open with") send the link with its file type. Without a type here FastDL never showed up for those. -->

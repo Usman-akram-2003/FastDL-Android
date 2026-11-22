@@ -159,7 +159,8 @@ private val BoltIcon = lineIcon("Speed", "M13 3L5 14h6l-1 7 8-11h-6z")
 private val FolderIcon = lineIcon("Folder", "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z")
 private val MusicIcon = lineIcon("Music", "M9 18V5l11-2v13", "M3 18a3 3 0 1 0 6 0a3 3 0 1 0-6 0", "M14 16a3 3 0 1 0 6 0a3 3 0 1 0-6 0")
 private val CheckIcon = lineIcon("Ready", "M5 12l5 5 9-10", width = 2.5f)
-private val DownloadIcon = lineIcon("Download", "M12 4v11M7 10l5 5 5-5M5 20h14", width = 2.5f)
+internal val DownloadIcon = lineIcon("Download", "M12 4v11M7 10l5 5 5-5M5 20h14", width = 2.5f)
+private val GlobeIcon = lineIcon("Browser", "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z", "M3 12h18", "M12 3c2.5 2.5 3.8 5.6 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.6-3.8-9S9.5 5.5 12 3z")
 
 /** The finished files' categories (the chips above the grid). */
 internal enum class Category(val label: String) {
@@ -197,6 +198,7 @@ private fun eta(seconds: Long): String = when {
 private fun friendly(error: String?): String {
     val e = error.orEmpty()
     return when {
+        "web page" in e -> "This link is a web page, not a file. Tap ▶ to find the video on it."
         "404" in e -> "Not found on the server: the link is broken or the file was removed."
         "403" in e || "401" in e -> "The server refused it. The link may have expired: get a fresh one."
         "410" in e -> "The file was removed from the server."
@@ -284,6 +286,8 @@ data class PowerState(val saver: Boolean, val unrestricted: Boolean, val askDism
 internal fun Screen(
     onAdd: (String) -> Boolean, onCheckUpdates: () -> Unit, copied: String?, onCopiedDone: () -> Unit,
     power: PowerState, onPowerAction: () -> Unit, onPowerDismiss: () -> Unit,
+    /** A "download" that turned out to be a web page: look for a video on it instead. */
+    onFindVideo: (String) -> Unit = {},
 ) {
     val rows by Downloads.rows.collectAsState()
     var adding by remember { mutableStateOf(false) }
@@ -341,7 +345,7 @@ internal fun Screen(
             if (rows.isEmpty()) full("empty") { EmptyState() }
             if (active.isNotEmpty()) {
                 full("activeTitle") { SectionTitle("Now downloading") }
-                items(active, key = { it.id }, span = { GridItemSpan(maxLineSpan) }) { ActiveCard(it) }
+                items(active, key = { it.id }, span = { GridItemSpan(maxLineSpan) }) { ActiveCard(it, onFindVideo) }
             }
             if (finished.isNotEmpty()) {
                 full("doneTitle") { SectionTitle("Finished") }
@@ -360,6 +364,10 @@ private fun TopBar(hasFinished: Boolean, onCheckUpdates: () -> Unit) {
         Image(painterResource(R.drawable.logo), contentDescription = null, modifier = Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)))
         Spacer(Modifier.width(10.dp))
         Text("FastDL", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = Pulse.Text, modifier = Modifier.weight(1f))
+        val context = LocalContext.current
+        IconButton(onClick = { context.startActivity(Intent(context, BrowserActivity::class.java)) }) {
+            Icon(GlobeIcon, contentDescription = "Browser: find videos on any site", tint = Pulse.Soft)
+        }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = Pulse.Soft) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -389,7 +397,7 @@ private fun SpeedPanel(speed: Long, downloading: List<DownloadRow>, history: Lis
             Text(
                 when {
                     speed < STALLED -> "Waiting for the server..."
-                    left > 0 -> "${human(left)} left · about ${eta(left / speed)}"
+                    left > 0 -> "${human(left)} left Â· about ${eta(left / speed)}"
                     else -> ""
                 },
                 fontSize = 13.sp, color = Pulse.Soft, modifier = Modifier.padding(bottom = 6.dp),
@@ -400,7 +408,7 @@ private fun SpeedPanel(speed: Long, downloading: List<DownloadRow>, history: Lis
         Spacer(Modifier.height(6.dp))
         val connections = downloading.sumOf { it.connections }
         Text(
-            "${downloading.size} downloading" + if (connections > 0) " · $connections connections" else "",
+            "${downloading.size} downloading" + if (connections > 0) " Â· $connections connections" else "",
             fontSize = 13.sp, color = Pulse.Muted,
         )
     }
@@ -507,7 +515,7 @@ private fun SegmentBar(parts: List<Float>?, color: Color, modifier: Modifier) {
 }
 
 @Composable
-private fun ActiveCard(row: DownloadRow) {
+private fun ActiveCard(row: DownloadRow, onFindVideo: (String) -> Unit = {}) {
     val kind = kindOf(row.name)
     val size = row.size
     val percent = if (size != null && size > 0) "${(row.done * 100 / size).coerceIn(0, 100)}%" else null
@@ -526,15 +534,15 @@ private fun ActiveCard(row: DownloadRow) {
                         Status.DOWNLOADING -> when {
                             joining -> append("Joining video and audio...")
                             else -> {
-                                percent?.let { append("$it · ") }
+                                percent?.let { append("$it Â· ") }
                                 append(if (size != null) "${human(row.done)} of ${human(size)}" else human(row.done))
-                                append(" · ")
+                                append(" Â· ")
                                 if (row.speed < STALLED) append("waiting for the server")
                                 else withStyle(SpanStyle(color = Pulse.Accent)) { append("${human(row.speed)}/s") }
                             }
                         }
                         Status.PAUSED -> withStyle(SpanStyle(color = Pulse.Paused)) {
-                            append("Paused" + (percent?.let { " · $it" } ?: "") + (size?.let { " of ${human(it)}" } ?: ""))
+                            append("Paused" + (percent?.let { " Â· $it" } ?: "") + (size?.let { " of ${human(it)}" } ?: ""))
                         }
                         Status.ERROR -> withStyle(SpanStyle(color = Pulse.Error)) { append(friendly(row.error)) }
                         Status.DONE -> {}
@@ -545,7 +553,14 @@ private fun ActiveCard(row: DownloadRow) {
             when (row.status) {
                 Status.DOWNLOADING -> RoundAction(PauseIcon, "Pause", Pulse.Surface2, Pulse.Text) { Downloads.pause(row.id) }
                 Status.PAUSED -> RoundAction(PlayIcon, "Resume", Pulse.Accent, Pulse.OnAccent) { Downloads.resume(row.id) }
-                Status.ERROR -> RoundAction(Icons.Default.Refresh, "Retry", Pulse.Accent, Pulse.OnAccent) { Downloads.resume(row.id) }
+                Status.ERROR -> if (row.error.orEmpty().contains("web page")) {
+                    RoundAction(PlayIcon, "Find the video on this page", Pulse.Accent, Pulse.OnAccent) {
+                        Downloads.remove(row.id)
+                        onFindVideo(row.url)
+                    }
+                } else {
+                    RoundAction(Icons.Default.Refresh, "Retry", Pulse.Accent, Pulse.OnAccent) { Downloads.resume(row.id) }
+                }
                 else -> {}
             }
             IconButton(onClick = { Downloads.remove(row.id) }) {
@@ -560,9 +575,9 @@ private fun ActiveCard(row: DownloadRow) {
                 val label = when {
                     paused || joining -> ""
                     else -> listOfNotNull(
-                        row.connections.takeIf { it > 0 }?.let { "$it conn" },
+                        row.connections.takeIf { it > 0 }?.let { if (isTorrent(row.url)) "$it peers" else "$it conn" },
                         if (size != null && row.speed >= STALLED) eta(maxOf(0L, size - row.done) / row.speed) else null,
-                    ).joinToString(" · ")
+                    ).joinToString(" Â· ")
                 }
                 if (label.isNotEmpty()) {
                     Spacer(Modifier.width(10.dp))
@@ -620,7 +635,7 @@ private fun FinishedTile(row: DownloadRow) {
             Column(Modifier.weight(1f).padding(top = 6.dp)) {
                 Text(row.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Pulse.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    if (row.uri == null && row.savedTo == null) "Saving to Downloads..." else "${kind.label} · ${human(row.size ?: row.done)}",
+                    if (row.uri == null && row.savedTo == null) "Saving to Downloads..." else "${kind.label} Â· ${human(row.size ?: row.done)}",
                     fontSize = 12.sp, color = Pulse.Muted,
                 )
             }
@@ -666,7 +681,7 @@ private fun tileLabel(q: Quality): String = when (height(q)) {
     else -> "${height(q)}p"
 }
 
-private fun sizeText(q: Quality): String = q.size?.let { (if (q.approx) "≈ " else "") + human(it) } ?: q.ext.uppercase()
+private fun sizeText(q: Quality): String = q.size?.let { (if (q.approx) "â " else "") + human(it) } ?: q.ext.uppercase()
 
 private fun duration(seconds: Long): String =
     if (seconds >= 3600) "%d:%02d:%02d".format(seconds / 3600, seconds % 3600 / 60, seconds % 60) else "%d:%02d".format(seconds / 60, seconds % 60)
@@ -720,13 +735,22 @@ internal fun QualitySheet(url: String, onDismiss: () -> Unit) {
                 Text(found?.title ?: "Video", fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold, color = Pulse.Text,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(2.dp))
-                Text(host + (found?.duration?.takeIf { it > 0 }?.let { " · ${duration(it)}" } ?: ""), fontSize = 13.sp, color = Pulse.Muted)
+                Text(host + (found?.duration?.takeIf { it > 0 }?.let { " Â· ${duration(it)}" } ?: ""), fontSize = 13.sp, color = Pulse.Muted)
             }
             val failed = error
             when {
                 failed != null -> {
                     Text(failed, color = Pulse.Error, fontSize = 15.sp)
-                    TextButton(onClick = onDismiss) { Text("Close") }
+                    Row {
+                        TextButton(onClick = onDismiss) { Text("Close") }
+                        // nothing FastDL can take from this page: let the browser show it (the video may need a sign-in)
+                        TextButton(onClick = {
+                            val view = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+                            view.selector = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER) // a browser, not FastDL again
+                            runCatching { context.startActivity(view) }
+                            onDismiss()
+                        }) { Text("Open in browser", color = Pulse.Accent) }
+                    }
                 }
                 found == null -> Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp, color = Pulse.Accent)
@@ -767,7 +791,7 @@ internal fun QualitySheet(url: String, onDismiss: () -> Unit) {
                 Icon(DownloadIcon, null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
                 val what = if (choice in audios) "audio" else tileLabel(choice)
-                Text("Download $what" + (choice.size?.let { " · ${human(it)}" } ?: ""), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("Download $what" + (choice.size?.let { " Â· ${human(it)}" } ?: ""), fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -800,7 +824,7 @@ private fun AudioTile(q: Quality, selected: Boolean, onClick: () -> Unit) {
         Spacer(Modifier.width(12.dp))
         Text("Audio only", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Pulse.Text, modifier = Modifier.weight(1f))
         Text(
-            listOfNotNull(q.ext.uppercase(), q.label.substringAfter(", ", "").ifEmpty { null }, q.size?.let { sizeText(q) }).joinToString(" · "),
+            listOfNotNull(q.ext.uppercase(), q.label.substringAfter(", ", "").ifEmpty { null }, q.size?.let { sizeText(q) }).joinToString(" Â· "),
             fontSize = 13.sp, color = Pulse.Muted,
         )
     }
@@ -818,7 +842,7 @@ private fun InfoBox(choice: Quality) {
             Icon(BoltIcon, null, tint = Pulse.Accent, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
             Text(
-                (if (speed > 0 && size != null) "About ${eta(size / speed)} at your speed · " else "") + "8 connections",
+                (if (speed > 0 && size != null) "About ${eta(size / speed)} at your speed Â· " else "") + "8 connections",
                 fontSize = 13.sp, color = Pulse.Soft,
             )
         }

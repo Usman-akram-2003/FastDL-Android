@@ -1,13 +1,16 @@
 # FastDL for Android
 
-The Android companion to FastDL for Windows ([main README](../README.md)), in the same repository. Version 0.3:
-files and videos over several connections, pause and resume, Share → FastDL, a dark speed-first look.
+The Android companion to FastDL for Windows ([main README](../README.md)), in the same repository. Version 0.4:
+files, videos and torrents over many connections, pause and resume, Share → FastDL, a built-in browser that spots
+videos, a dark speed-first look.
 
-## What works in 0.3
+## What works in 0.4
 
 - **Fast file downloads**: several connections per file; a connection that finishes takes half of the biggest piece
   left (the Windows engine's approach). Connections are kept alive between pieces. One failing connection doesn't
-  stop the download (a fresh one takes its piece over), and one far slower than the others is reconnected.
+  stop the download (a fresh one takes its piece over), and one far slower than the others is reconnected. Big files
+  add connections (up to 16) while that makes them faster; a site that refuses extra connections is remembered (a
+  week) and gets only as many as it accepts. Each connection is its own HTTP/1.1 connection to the server.
 - **The screen**: total speed with a live graph; each download's bar shows its 8 connections filling the file side by
   side; video thumbnails; finished files in a grid with categories (Videos, Music, Documents, Apps, Archives). A link
   you copied is offered at the top. A notice says when Battery saver is slowing downloads down.
@@ -15,19 +18,25 @@ files and videos over several connections, pause and resume, Share → FastDL, a
   connections each and joined by ffmpeg; audio only for songs. yt-dlp runs on the phone
   ([youtubedl-android](https://github.com/JunkFood02/youtubedl-android): Python, ffmpeg, QuickJS for YouTube).
 - **Resume**: pause, close the app, reboot: it continues where it stopped. If the file on the server changed meanwhile
-  (ETag / Last-Modified), it starts over instead of mixing two versions.
+  (ETag / Last-Modified), it starts over instead of mixing two versions. A download that failed because the
+  connection dropped continues by itself when the phone is online again; paused and failed ones stay so after a restart.
 - **Share → FastDL** from any app, or *Open with FastDL* on a link: only the quality sheet shows, over that app.
+  A link from any other site is checked first: a file downloads at once, a web page is searched for its video (yt-dlp,
+  thousands of sites); if there is none, *Open in browser*.
+- **Torrents**: magnet links and .torrent links (Share, *Open with FastDL*, or paste), through aria2c; the files (or
+  the torrent's folder) land in Downloads/FastDL. No seeding afterwards (phones are often on metered data).
+- **Browser** (globe button): a web browser inside FastDL that notices the video and audio files pages play, and
+  offers them, or the page's video in any quality, with a Download button. A site's own download links go to FastDL
+  with the browser's cookies.
 - **Background**: a notification shows progress while anything downloads; finished files land in
   **Downloads/FastDL**. Up to 3 downloads at a time; the rest wait.
 - **Stays current**: yt-dlp updates itself daily (YouTube breaks old versions); the app offers its own updates
   (⋮ → Check for updates, and an *Update now* dialog when it opens). Python, ffmpeg and QuickJS come inside the app,
   so they change with app updates; Dependabot proposes newer libraries weekly.
 
-## Not yet (planned, in this order)
+## Not yet
 
-1. Torrents and magnet links (aria2c from the same library).
-2. A built-in browser that spots videos while you browse (Android's Chrome has no extensions).
-3. Speed limits, scheduler, checksums, categories, download history across restarts.
+1. Speed limits, scheduler, checksums, categories, download history across restarts.
 
 Google Play doesn't allow apps that download YouTube videos, so releases will go to GitHub (and F-Droid), like Seal
 and NewPipe.

@@ -95,13 +95,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Downloads.init(this)
-        if (savedInstanceState == null) take(intent) // not again after a rotation
+        // Not again after a rotation, nor when Android reopens FastDL from the recent apps with the intent it first had
+        if (savedInstanceState == null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) take(intent)
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         setContent {
             FastDLTheme {
                 Screen(
                     onAdd = ::route, onCheckUpdates = ::checkUpdates, copied = copiedLink, onCopiedDone = { copiedLink = null },
-                    power = power, onPowerAction = ::fixPower, onPowerDismiss = ::dismissPower,
+                    power = power, onPowerAction = ::fixPower, onPowerDismiss = ::dismissPower, onFindVideo = { videoLink = it },
                 )
                 videoLink?.let { QualitySheet(it, onDismiss = { videoLink = null }) }
                 updateUi?.let { UpdateDialog(it, Updates.current(this), onLater = { updateUi = null }, onUpdate = ::installUpdate) }
@@ -206,8 +207,9 @@ class MainActivity : ComponentActivity() {
     /** Video pages get the quality menu; anything else is downloaded as a file. False = not a web link. */
     private fun route(url: String): Boolean {
         val link = url.trim()
-        if (!Regex("""(?i)^https?://\S+$""").matches(link)) return false
-        if (isVideoSite(link)) videoLink = link else Downloads.add(link)
+        if (!Regex("""(?i)^(https?://|magnet:\?)\S+$""").matches(link)) return false
+        if (isTorrent(link)) return Downloads.add(link) // magnet or .torrent: aria2c
+        if (isVideoSite(link)) videoLink = link else Downloads.checkLink(link, onFile = {}, onPage = { videoLink = link })
         return true
     }
 
@@ -223,7 +225,7 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_VIEW -> intent.dataString
             else -> null
         } ?: return
-        val link = Regex("""https?://\S+""").find(text)?.value
+        val link = Regex("""(?i)(https?://|magnet:\?)\S+""").find(text)?.value
         if (link == null || !route(link)) {
             Toast.makeText(this, "No web link found in what was shared", Toast.LENGTH_LONG).show()
         }

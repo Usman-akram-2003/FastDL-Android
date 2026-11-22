@@ -18,12 +18,13 @@ import java.io.IOException
 /** Where a finished file went: [label] for people, [uri] for opening and sharing it. */
 data class Saved(val label: String, val uri: Uri?, val mime: String)
 
-fun publishToDownloads(context: Context, file: File): Saved {
+/** [subfolder]: inside Downloads/FastDL (a torrent's own folders), e.g. "Some album/CD1". */
+fun publishToDownloads(context: Context, file: File, subfolder: String? = null): Saved {
     val resolver = context.contentResolver
     val values = ContentValues().apply {
         put(MediaStore.Downloads.DISPLAY_NAME, file.name)
         put(MediaStore.Downloads.MIME_TYPE, mimeOf(file.name))
-        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/FastDL")
+        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/FastDL" + (subfolder?.let { "/$it" } ?: ""))
         put(MediaStore.Downloads.IS_PENDING, 1)
     }
     val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw IOException("Downloads is not available")
@@ -36,7 +37,7 @@ fun publishToDownloads(context: Context, file: File): Saved {
         throw e
     }
     file.delete()
-    return Saved("Downloads/FastDL/${file.name}", uri, mimeOf(file.name))
+    return Saved("Downloads/FastDL/" + (subfolder?.let { "$it/" } ?: "") + file.name, uri, mimeOf(file.name))
 }
 
 fun mimeOf(name: String): String =
