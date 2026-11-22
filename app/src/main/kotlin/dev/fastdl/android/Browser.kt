@@ -85,6 +85,68 @@ private fun headersFor(url: String, userAgent: String, page: String): Map<String
     CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let { put("Cookie", it) }
 }
 
+/**
+ * Runs in every page FastDL's browser shows (installed once per page, survives in-page navigation): every 0.7 s it finds
+ * the video that takes up most of the screen and tells FastDL its page link (the reel's or post's own link, or the
+ * page address on Instagram/YouTube/TikTok/Facebook reels, where the address follows the swipe) plus its file address
+ * when it is a plain file. FastDL shows its Download button for exactly that video, so the button follows each swipe.
+ */
+private const val VIDEO_SPOTTER = """
+(function () {
+  if (window.__fastdl) return; window.__fastdl = true;
+  var last = null;
+  var LINKS = 'a[href*="/reel/"],a[href*="/reels/"],a[href*="/p/"],a[href*="/videos/"],a[href*="/watch"],a[href*="/shorts/"],a[href*="/video/"]';
+  function linkFor(v) {
+    var a = v.closest('a[href]');
+    if (a && /\/(reel|reels|p|videos|watch|shorts|video)\b/.test(a.href)) return a.href;
+    var box = v.closest('article') || v.closest('[role="article"]');
+    var inBox = box && box.querySelector(LINKS);
+    return inBox ? inBox.href : location.href;
+  }
+  function tick() {
+    var best = null, bestArea = 0, vw = innerWidth, vh = innerHeight;
+    var videos = document.querySelectorAll('video');
+    for (var i = 0; i < videos.length; i++) {
+      var r = videos[i].getBoundingClientRect();
+      var w = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+      var h = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+      if (w * h > bestArea) { bestArea = w * h; best = videos[i]; }
+    }
+    var msg = '';
+    if (best && bestArea > vw * vh * 0.12) {
+      var src = best.currentSrc || best.src || '';
+      msg = linkFor(best) + '\n' + (src.indexOf('http') === 0 ? src : '');
+    }
+    if (msg !== last) { last = msg; try { FastDL.current(msg); } catch (e) {} }
+  }
+  setInterval(tick, 700);
+})();
+"""
+
+/** The sites whose sign-ins yt-dlp may use (so reels that need a login download, from the browser and from Share too). */
+private val SIGN_IN_SITES = listOf("instagram.com", "facebook.com", "youtube.com", "google.com", "tiktok.com", "x.com", "twitter.com")
+
+/**
+ * The browser's sign-ins for those sites, in the cookie-file format yt-dlp reads ([Ytdl] passes it with --cookies).
+ * Kept in FastDL's private storage; Settings → Sign out of all sites deletes it with the browser's cookies.
+ */
+internal fun exportSignIns(context: android.content.Context) {
+    val cm = CookieManager.getInstance()
+    cm.flush()
+    val lines = mutableListOf("# Netscape HTTP Cookie File", "# Written by FastDL from its browser's sign-ins")
+    val expires = System.currentTimeMillis() / 1000 + 30 * 24 * 3600
+    for (site in SIGN_IN_SITES) {
+        val cookies = cm.getCookie("https://www.$site/") ?: continue
+        for (pair in cookies.split(';')) {
+            val name = pair.substringBefore('=').trim()
+            val value = pair.substringAfter('=', "").trim()
+            if (name.isNotEmpty()) lines += listOf(".$site", "TRUE", "/", "TRUE", "$expires", name, value).joinToString("\t")
+        }
+    }
+    val file = Ytdl.signInFile(context)
+    if (lines.size > 2) file.writeText(lines.joinToString("\n") + "\n") else file.delete()
+}
+
 /** What the address bar typed becomes: a link as it is, a bare site name with https://, anything else a web search. */
 private fun toUrl(typed: String): String {
     val t = typed.trim()
@@ -108,6 +170,22 @@ private fun BrowserScreen(start: String, onClose: () -> Unit) {
     var quality by remember { mutableStateOf<String?>(null) }
     var web by remember { mutableStateOf<WebView?>(null) }
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    /** The video taking up the screen right now: its page link and (when a plain file) its file address. */
+    var onScreen by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    // sign-ins made here are handed to yt-dlp (Share → FastDL benefits too) when the browser closes
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { runCatching { exportSignIns(context) } } }
+
+    /** The Download button for the video on screen: the quality menu for a page link, else the plain file itself. */
+    fun downloadOnScreen() {
+        val (link, file) = onScreen ?: return
+        val pageIsTheVideo = isVideoSite(link) || link != page || file == null
+        if (pageIsTheVideo) {
+            runCatching { exportSignIns(context) } // yt-dlp gets the sign-in for reels that need one
+            quality = link
+        } else if (Downloads.add(file!!, headersFor(file, web?.settings?.userAgentString.orEmpty(), page))) {
+            Toast.makeText(context, "Downloading in FastDL", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     BackHandler { if (web?.canGoBack() == true) web?.goBack() else onClose() }
 
@@ -140,13 +218,39 @@ private fun BrowserScreen(start: String, onClose: () -> Unit) {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.mediaPlaybackRequiresUserGesture = true
+                        // Introduce itself as mobile Chrome: Instagram and Facebook treat an app's built-in browser
+                        // ("; wv") differently, with sign-in pages that loop or ask to open the app.
+                        settings.userAgentString = settings.userAgentString.replace("; wv)", ")").replace(Regex("""Version/[\d.]+ """), "")
+                        CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        addJavascriptInterface(
+                            object {
+                                @android.webkit.JavascriptInterface
+                                fun current(message: String) {
+                                    post {
+                                        onScreen = message.takeIf { it.isNotBlank() }?.let { m ->
+                                            m.substringBefore('\n') to m.substringAfter('\n', "").ifBlank { null }
+                                        }
+                                    }
+                                }
+                            },
+                            "FastDL",
+                        )
                         webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                                 page = url
                                 address = url
                                 found.clear() // a new page: what the last one played doesn't count
+                                onScreen = null
                             }
+
+                            override fun onPageFinished(view: WebView, url: String) {
+                                view.evaluateJavascript(VIDEO_SPOTTER, null)
+                            }
+
+                            // Links that would leave for an app (intent://, instagram://, fb://): stay here, in FastDL
+                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                                request.url.scheme?.lowercase() !in listOf("http", "https")
 
                             // pages that change their address without loading a new page (YouTube's mobile site)
                             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
@@ -180,7 +284,21 @@ private fun BrowserScreen(start: String, onClose: () -> Unit) {
                     }
                 },
             )
-            if (found.isNotEmpty() || isVideoSite(page)) {
+            if (onScreen != null) {
+                // the video on screen: this button follows each swipe
+                ExtendedFloatingActionButton(
+                    onClick = ::downloadOnScreen, containerColor = Pulse.Accent, contentColor = Pulse.OnAccent, shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                    icon = { Icon(DownloadIcon, contentDescription = null) },
+                    text = { Text("Download this video", fontWeight = FontWeight.Bold) },
+                )
+                if (found.isNotEmpty()) {
+                    androidx.compose.material3.SmallFloatingActionButton(
+                        onClick = { sheet = true }, containerColor = Pulse.Surface, contentColor = Pulse.Text,
+                        modifier = Modifier.align(Alignment.BottomStart).padding(16.dp),
+                    ) { Text("${found.size}", fontWeight = FontWeight.Bold) }
+                }
+            } else if (found.isNotEmpty() || isVideoSite(page)) {
                 ExtendedFloatingActionButton(
                     onClick = { sheet = true }, containerColor = Pulse.Accent, contentColor = Pulse.OnAccent, shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),

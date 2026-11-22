@@ -166,11 +166,16 @@ object Ytdl {
         return true
     }
 
-    /** What every yt-dlp run gets: the shared cache and FastDL's plugin. */
+    /** What every yt-dlp run gets: the shared cache, FastDL's plugin, and the browser's sign-ins if there are any. */
     fun YoutubeDLRequest.withFastDLOptions(): YoutubeDLRequest = apply {
         cachePath?.let { addOption("--cache-dir", it) }
         pluginPath?.let { addOption("--plugin-dirs", it) }
+        // signed in to Instagram/Facebook in FastDL's browser: reels that need a login download (also from Share)
+        appContext?.let(::signInFile)?.takeIf { it.isFile && it.length() > 0 }?.let { addOption("--cookies", it.absolutePath) }
     }
+
+    /** The sign-ins from FastDL's browser, in yt-dlp's cookie-file format (written by exportSignIns, private to FastDL). */
+    fun signInFile(context: Context) = File(context.filesDir, "sign-ins.txt")
 
     fun isYouTube(url: String) =
         runCatching { java.net.URI(url).host }.getOrNull()?.lowercase()?.let { it.endsWith("youtube.com") || it == "youtu.be" } == true

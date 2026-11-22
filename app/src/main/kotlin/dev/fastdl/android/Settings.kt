@@ -183,6 +183,28 @@ internal fun SettingsScreen(
                 }
             }
 
+            Section("Sign-ins") {
+                var signedOut by remember { mutableStateOf(false) }
+                Info(
+                    "Sites you signed in to in FastDL's browser",
+                    if (signedOut) "Signed out of all sites." else
+                        "Instagram, Facebook and others: used to download videos that need a login, also from Share. " +
+                            "They stay on this phone, inside FastDL.",
+                )
+                TextButton(
+                    onClick = {
+                        // the browser's cookies and site storage, and the copy yt-dlp uses
+                        android.webkit.CookieManager.getInstance().removeAllCookies(null)
+                        android.webkit.CookieManager.getInstance().flush()
+                        android.webkit.WebStorage.getInstance().deleteAllData()
+                        Ytdl.signInFile(context).delete()
+                        signedOut = true
+                    },
+                    enabled = !signedOut,
+                    modifier = Modifier.padding(start = 4.dp),
+                ) { Text("Sign out of all sites", color = if (signedOut) Pulse.Muted else Pulse.Error, fontWeight = FontWeight.SemiBold) }
+            }
+
             Section("About") {
                 Info("FastDL for Android", "Version ${Updates.current(context)}")
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

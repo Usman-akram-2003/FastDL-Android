@@ -236,6 +236,7 @@ private val MusicIcon = lineIcon("Music", "M9 18V5l11-2v13", "M3 18a3 3 0 1 0 6 
 private val CheckIcon = lineIcon("Ready", "M5 12l5 5 9-10", width = 2.5f)
 internal val DownloadIcon = lineIcon("Download", "M12 4v11M7 10l5 5 5-5M5 20h14", width = 2.5f)
 private val GlobeIcon = lineIcon("Browser", "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z", "M3 12h18", "M12 3c2.5 2.5 3.8 5.6 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.6-3.8-9S9.5 5.5 12 3z")
+private val AppsIcon = lineIcon("Apps", "M5 5h5v5H5z", "M14 5h5v5h-5z", "M5 14h5v5H5z", "M14 14h5v5h-5z")
 
 /** The finished files' categories (the chips above the grid). */
 internal enum class Category(val label: String) {
@@ -367,6 +368,7 @@ internal fun Screen(
     val rows by Downloads.rows.collectAsState()
     var adding by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
+    var apps by remember { mutableStateOf(false) } // the Apps sheet: Instagram, Facebook, YouTube, TikTok
     var category by remember { mutableStateOf<Category?>(null) }
     val active = rows.filter { it.status != Status.DONE }
     val finished = rows.filter { it.status == Status.DONE }
@@ -397,7 +399,7 @@ internal fun Screen(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            full("top") { TopBar(hasFinished = finished.isNotEmpty(), onCheckUpdates = onCheckUpdates, onSettings = { settings = true }) }
+            full("top") { TopBar(hasFinished = finished.isNotEmpty(), onCheckUpdates = onCheckUpdates, onSettings = { settings = true }, onApps = { apps = true }) }
             if (downloading.isNotEmpty()) full("speed") { SpeedPanel(speed, downloading, history) }
             when {
                 // Once FastDL is exempt from Android's battery limits, Battery saver doesn't hold its downloads back
@@ -431,19 +433,21 @@ internal fun Screen(
         }
     }
     if (adding) AddLinkSheet(onDismiss = { adding = false }, onAdd = onAdd)
+    if (apps) AppsSheet(onDismiss = { apps = false })
     if (settings) {
         SettingsScreen(power, onPowerAction, onCheckUpdates, hasFinished = finished.isNotEmpty(), onClose = { settings = false })
     }
 }
 
 @Composable
-private fun TopBar(hasFinished: Boolean, onCheckUpdates: () -> Unit, onSettings: () -> Unit) {
+private fun TopBar(hasFinished: Boolean, onCheckUpdates: () -> Unit, onSettings: () -> Unit, onApps: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(top = 10.dp, start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Image(painterResource(R.drawable.logo), contentDescription = null, modifier = Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)))
         Spacer(Modifier.width(10.dp))
         Text("FastDL", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = Pulse.Text, modifier = Modifier.weight(1f))
         val context = LocalContext.current
+        IconButton(onClick = onApps) { Icon(AppsIcon, contentDescription = "Apps: download from Instagram, Facebook, YouTube, TikTok", tint = Pulse.Soft) }
         IconButton(onClick = { context.startActivity(Intent(context, BrowserActivity::class.java)) }) {
             Icon(GlobeIcon, contentDescription = "Browser: find videos on any site", tint = Pulse.Soft)
         }
