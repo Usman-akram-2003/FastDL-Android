@@ -34,6 +34,7 @@ class DownloadService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var wake: PowerManager.WakeLock? = null
+    private var wifiLocks: List<android.net.wifi.WifiManager.WifiLock> = emptyList()
     private var idleTicks = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -47,6 +48,13 @@ class DownloadService : Service() {
         wake = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FastDL:downloads")
             .apply { setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L) } // released when done; 6 h at most
+        // Keep Wi-Fi fully awake while downloading: its power saving (worst with the screen off) can pause the whole link
+        // for many seconds. HIGH_PERF for the screen off, LOW_LATENCY while FastDL is on screen (Android 10+).
+        val wifi = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+        wifiLocks = listOfNotNull(
+            @Suppress("DEPRECATION") runCatching { wifi?.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "FastDL:wifi") }.getOrNull(),
+            runCatching { wifi?.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "FastDL:wifi-low-latency") }.getOrNull(),
+        ).onEach { runCatching { it.setReferenceCounted(false); it.acquire() } }
         scope.launch {
             while (isActive) {
                 delay(1000)
@@ -80,6 +88,7 @@ class DownloadService : Service() {
         running = false
         scope.cancel()
         wake?.release()
+        wifiLocks.forEach { runCatching { if (it.isHeld) it.release() } }
         super.onDestroy()
     }
 
