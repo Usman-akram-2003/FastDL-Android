@@ -49,8 +49,12 @@ jobs:
           FASTDL_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           test -n "$KEYSTORE_BASE64" || { echo "::error::Set the ANDROID_KEYSTORE_BASE64 (and password/alias) secrets first: see README.md"; exit 1; }
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          # Windows PowerShell adds "\r\n" to what it pipes into gh: drop any line breaks and spaces before decoding
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n\t ' | base64 -d > "$RUNNER_TEMP/release.jks"
           export FASTDL_KEYSTORE="$RUNNER_TEMP/release.jks"
+          # a clear message instead of a Gradle stack trace when the password doesn't open the key
+          keytool -list -keystore "$FASTDL_KEYSTORE" -storepass "$FASTDL_KEYSTORE_PASSWORD" -alias "$FASTDL_KEY_ALIAS" > /dev/null \
+            || { echo "::error::ANDROID_KEYSTORE_PASSWORD doesn't open the key in ANDROID_KEYSTORE_BASE64, or the alias isn't $FASTDL_KEY_ALIAS"; exit 1; }
           ./gradlew :app:assembleRelease
           v="${GITHUB_REF_NAME#v}"
           cp app/build/outputs/apk/release/app-release.apk "FastDL-Android-$v.apk"
