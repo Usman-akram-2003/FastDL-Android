@@ -10,6 +10,11 @@ updates:
     groups:
       android:
         patterns: ["*"]
+    # Major versions (Android Gradle plugin 8 -> 9, Kotlin 2.0 -> 2.4, OkHttp 4 -> 5, Gradle 8 -> 9 all at once)
+    # broke the build: those are upgraded by hand, one at a time. Minor and patch updates come weekly.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   # The workflow's actions (checkout, setup-java, setup-gradle)
   - package-ecosystem: github-actions

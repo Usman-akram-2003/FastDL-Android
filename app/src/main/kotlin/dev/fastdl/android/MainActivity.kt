@@ -190,7 +190,19 @@ class MainActivity : ComponentActivity() {
                 val current = Updates.current(this)
                 updateUi = result.fold(
                     { r -> if (r != null && Updates.newer(r.version, current)) UpdateUi(r) else UpdateUi(null, message = "You have the newest version ($current).") },
-                    { UpdateUi(null, message = "Couldn't check for updates: ${it.message ?: "no connection"}") },
+                    {
+                        val why = it.message.orEmpty()
+                        UpdateUi(
+                            null,
+                            message = when {
+                                // GitHub answers 404 for a private repository: its releases can't be seen without signing in
+                                "404" in why -> "FastDL's releases aren't public yet, so this phone can't see new versions. " +
+                                    "You have version $current; get newer ones from the developer."
+                                "403" in why -> "GitHub asked to wait (too many checks from this network). Try again in an hour."
+                                else -> "Couldn't reach GitHub to check for updates. Check your connection and try again."
+                            },
+                        )
+                    },
                 )
             }
         }.start()

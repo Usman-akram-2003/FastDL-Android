@@ -235,6 +235,21 @@ class DownloadTest {
     }
 
     @Test
+    fun cancellingAfterARestartAlsoDeletesTheHalfFinishedFiles() {
+        val s = Server(mapOf("/v1.bin" to (v1 to "\"v1\"")), chunkDelayMs = 20)
+        val first = download(s.url("/v1.bin"))
+        val t = Thread { first.run() }
+        t.start()
+        while (first.done < 256 * 1024) Thread.sleep(10)
+        first.pause()
+        t.join(10_000)
+        assertTrue(dir.listFiles()!!.any { it.name.endsWith(".part") }, "a half-finished file to clean up")
+        val again = download(s.url("/v1.bin")) // the app restarted: this one never ran, so it doesn't know the file's name
+        again.discard()
+        assertTrue(dir.listFiles()!!.isEmpty(), "left behind: ${dir.listFiles()!!.map { it.name }}")
+    }
+
+    @Test
     fun namesAreTakenFromTheServerAndMadeSafe() {
         assertEquals("report 2026.pdf", dispositionName("attachment; filename=\"report 2026.pdf\""))
         assertEquals("résumé.pdf", dispositionName("attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf"))

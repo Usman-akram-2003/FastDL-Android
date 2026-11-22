@@ -184,9 +184,33 @@ object Downloads {
 
     /** Finished ones off the list (their files stay in Downloads). */
     fun clearFinished() {
-        synchronized(this) { items.values.removeAll { it.d.status == Status.DONE } }
+        synchronized(this) {
+            items.values.removeAll { it.d.status == Status.DONE }
+            save()
+        }
         refresh()
     }
+
+    /** The notification's Pause: every running download stops where it is (each can be resumed later). */
+    fun pauseAll() {
+        synchronized(this) { items.values.filter { it.d.id in running } }.forEach { it.d.pause() }
+    }
+
+    /** A finished download from an earlier run: only listed (its file is in Downloads/FastDL). */
+    private class Finished(
+        override val id: String, override val url: String, val name: String, val size: Long, val thumbnail: String?,
+    ) : Task {
+        override val status = Status.DONE
+        override fun run() {}
+        override fun pause() {}
+        override fun discard() {}
+        override fun snapshot() = dev.fastdl.engine.Info(id, url, name, size, size, Status.DONE, null, null, List(8) { 1f }, 0)
+    }
+
+    private fun thumbnailOf(d: Task) = (d as? VideoJob)?.thumbnail ?: (d as? Finished)?.thumbnail
+
+    /** Finished downloads kept in the list across restarts (the newest ones; older ones drop off). */
+    private const val HISTORY = 200
 
     fun pause(id: String) {
         synchronized(this) { items[id] }?.d?.pause()
@@ -256,6 +280,7 @@ object Downloads {
                         (s.error?.let { ", error: $it" } ?: ""))
                     if (item.d.status == Status.DONE) publish(item)
                     if (item.d.status == Status.ERROR) item.failedAt = System.currentTimeMillis()
+                    if (item.d.status == Status.DONE || item.d.status == Status.ERROR) runCatching { notifyEnd(item) }
                     (item.d as? Download)?.limitedTo?.let { rememberLimit(hostOf(item.d.url), it) }
                 } finally {
                     synchronized(this) {
@@ -314,7 +339,7 @@ object Downloads {
                 val held = item.held
                 DownloadRow(
                     s.id, s.url, name, held ?: s.status, s.done, s.size, item.speed, if (held == Status.ERROR) item.heldError else s.error,
-                    saved?.label, saved?.uri, saved?.mime ?: mimeOf(name), s.parts, s.connections, (item.d as? VideoJob)?.thumbnail,
+                    saved?.label, saved?.uri, saved?.mime ?: mimeOf(name), s.parts, s.connections, thumbnailOf(item.d),
                 )
             }
         }
@@ -327,12 +352,26 @@ object Downloads {
         }
     }
 
-    // ---- unfinished downloads survive a restart and carry on by themselves, from where they stopped ----
+    // ---- the list survives a restart: unfinished downloads carry on from where they stopped, finished ones stay listed ----
     private val store: File get() = File(app.filesDir, "downloads.json")
 
     private fun save() {
         val arr = JSONArray()
-        items.values.filter { it.d.status != Status.DONE }.forEach {
+        val finished = items.values.filter { it.d.status == Status.DONE && it.saved != null }
+        val keep = finished.takeLast(HISTORY).toSet()
+        for (it in items.values) {
+            if (it.d.status == Status.DONE) {
+                val saved = it.saved
+                if (it !in keep || saved == null) continue // still being copied to Downloads, or too old to keep
+                val s = it.d.snapshot()
+                arr.put(
+                    JSONObject().put("id", it.d.id).put("url", it.d.url).put("done", true)
+                        .put("name", s.name ?: saved.label.substringAfterLast('/')).put("size", s.size ?: s.done)
+                        .put("label", saved.label).put("uri", saved.uri?.toString() ?: "").put("mime", saved.mime)
+                        .apply { thumbnailOf(it.d)?.let { t -> put("thumb", t) } },
+                )
+                continue
+            }
             val o = JSONObject().put("id", it.d.id).put("url", it.d.url)
             // paused and failed ones stay so after a restart (they used to start again by themselves)
             when (it.held ?: it.d.status) {
@@ -359,6 +398,12 @@ object Downloads {
             val o = arr.getJSONObject(i)
             val id = o.getString("id")
             val url = o.getString("url")
+            if (o.optBoolean("done")) { // a finished one: listed again as it was
+                items[id] = Item(Finished(id, url, o.optString("name"), o.optLong("size"), o.optString("thumb").ifEmpty { null })).apply {
+                    saved = Saved(o.optString("label"), o.optString("uri").ifEmpty { null }?.let(android.net.Uri::parse), o.optString("mime"))
+                }
+                continue
+            }
             val savedHeaders = o.optJSONObject("headers")?.let { h -> h.keys().asSequence().associateWith { h.getString(it) } }.orEmpty()
             // QUEUED: kick() starts it again; files resume from their .fdl, videos from yt-dlp's .part files
             items[id] = Item(
@@ -378,6 +423,50 @@ object Downloads {
                 heldError = o.optString("error").ifEmpty { null }
             }
         }
-        if (items.values.any { it.held == null }) kick()
+        if (items.values.any { it.held == null && it.d.status != Status.DONE }) kick()
+        workers.execute { forgetDeleted() }
+    }
+
+    /** Finished files someone deleted since (in Files, in the gallery) leave the list, so a tap never opens nothing. */
+    private fun forgetDeleted() {
+        val gone = synchronized(this) { items.values.filter { it.d is Finished } }.filter { item ->
+            val uri = item.saved?.uri ?: return@filter false
+            runCatching { app.contentResolver.query(uri, arrayOf(android.provider.MediaStore.MediaColumns._ID), null, null, null)?.use { it.count == 0 } ?: true }
+                .getOrDefault(false)
+        }
+        if (gone.isEmpty()) return
+        synchronized(this) {
+            gone.forEach { items.remove(it.d.id) }
+            save()
+        }
+        refresh()
+    }
+
+    // ---- "Download complete" / "Download failed" notifications ----
+    private const val DONE_CHANNEL = "finished"
+
+    /** One notification per finished or failed download: tap to open the file (or FastDL, for a failure). */
+    private fun notifyEnd(item: Item) {
+        val nm = app.getSystemService(android.app.NotificationManager::class.java) ?: return
+        nm.createNotificationChannel(android.app.NotificationChannel(DONE_CHANNEL, "Finished downloads", android.app.NotificationManager.IMPORTANCE_LOW))
+        val s = item.d.snapshot()
+        val ok = s.status == Status.DONE
+        val saved = item.saved
+        val tap = if (ok && saved?.uri != null) {
+            Intent(Intent.ACTION_VIEW).setDataAndType(saved.uri, saved.mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        } else {
+            Intent(app, MainActivity::class.java)
+        }
+        val name = s.name ?: s.url.substringBefore('?').substringAfterLast('/')
+        nm.notify(
+            s.id.hashCode(),
+            android.app.Notification.Builder(app, DONE_CHANNEL)
+                .setSmallIcon(if (ok) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_notify_error)
+                .setContentTitle(if (ok) "Download complete" else "Download failed")
+                .setContentText(if (ok) "$name · ${human(s.size ?: s.done)}" else name)
+                .setContentIntent(android.app.PendingIntent.getActivity(app, s.id.hashCode(), tap, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT))
+                .setAutoCancel(true)
+                .build(),
+        )
     }
 }

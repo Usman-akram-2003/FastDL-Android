@@ -28,6 +28,8 @@ class DownloadService : Service() {
             private set
         private const val CHANNEL = "downloads"
         private const val ID = 1
+        private const val ACTION_PAUSE = "dev.fastdl.android.PAUSE_ALL"
+        private const val ACTION_CANCEL = "dev.fastdl.android.CANCEL"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -60,8 +62,19 @@ class DownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(ID, notification(Downloads.rows.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        // the notification's buttons
+        when (intent?.action) {
+            ACTION_PAUSE -> Downloads.pauseAll()
+            ACTION_CANCEL -> intent.getStringExtra("id")?.let(Downloads::remove)
+        }
         return START_NOT_STICKY
     }
+
+    private fun action(name: String, id: String? = null) = PendingIntent.getForegroundService(
+        this, (name + id).hashCode(),
+        Intent(this, DownloadService::class.java).setAction(name).apply { id?.let { putExtra("id", it) } },
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     override fun onDestroy() {
         running = false
@@ -82,11 +95,26 @@ class DownloadService : Service() {
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(if (active.size == 1) active[0].name else "${active.size} downloads")
-            .setContentText(if (total > 0) "$percent%  ·  ${human(speed)}/s" else "Starting...")
+            .setContentText(
+                when {
+                    active.isEmpty() -> "Starting..."
+                    total > 0 && speed > 0 -> "$percent%  ·  ${human(speed)}/s  ·  ${human(maxOf(0, total - done))} left"
+                    total > 0 -> "$percent%  ·  waiting for the server"
+                    else -> "${human(done)}  ·  ${human(speed)}/s"
+                },
+            )
             .setProgress(100, percent, total == 0L)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
+            .apply {
+                if (active.isNotEmpty()) {
+                    addAction(Notification.Action.Builder(null, if (active.size == 1) "Pause" else "Pause all", action(ACTION_PAUSE)).build())
+                }
+                if (active.size == 1) {
+                    addAction(Notification.Action.Builder(null, "Cancel", action(ACTION_CANCEL, active[0].id)).build())
+                }
+            }
             .build()
     }
 }

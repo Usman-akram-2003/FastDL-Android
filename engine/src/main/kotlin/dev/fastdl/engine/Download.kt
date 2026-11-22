@@ -110,7 +110,12 @@ class Download(
     }
 
     private fun deletePartials() {
-        val d = dest ?: return
+        // After an app restart the file's name is only known once the server is asked again; a cancel before that
+        // finds the half-finished file through its progress file, whose first line is the link.
+        val d = dest ?: dir.listFiles { f -> f.name.endsWith(".fdl") }
+            ?.firstOrNull { runCatching { it.useLines { lines -> lines.firstOrNull() } == url }.getOrDefault(false) }
+            ?.let { File(it.path.removeSuffix(".fdl")) }
+            ?: return
         File(d.path + ".part").delete()
         File(d.path + ".fdl").delete()
         File(d.path + ".fdl.tmp").delete()

@@ -477,7 +477,7 @@ private fun SpeedPanel(speed: Long, downloading: List<DownloadRow>, history: Lis
             Text(
                 when {
                     speed < STALLED -> "Waiting for the server..."
-                    left > 0 -> "${human(left)} left Â· about ${eta(left / speed)}"
+                    left > 0 -> "${human(left)} left · about ${eta(left / speed)}"
                     else -> ""
                 },
                 fontSize = 13.sp, color = Pulse.Soft, modifier = Modifier.padding(bottom = 6.dp),
@@ -488,7 +488,7 @@ private fun SpeedPanel(speed: Long, downloading: List<DownloadRow>, history: Lis
         Spacer(Modifier.height(6.dp))
         val connections = downloading.sumOf { it.connections }
         Text(
-            "${downloading.size} downloading" + if (connections > 0) " Â· $connections connections" else "",
+            "${downloading.size} downloading" + if (connections > 0) " · $connections connections" else "",
             fontSize = 13.sp, color = Pulse.Muted,
         )
     }
@@ -614,15 +614,15 @@ private fun ActiveCard(row: DownloadRow, onFindVideo: (String) -> Unit = {}) {
                         Status.DOWNLOADING -> when {
                             joining -> append("Joining video and audio...")
                             else -> {
-                                percent?.let { append("$it Â· ") }
+                                percent?.let { append("$it · ") }
                                 append(if (size != null) "${human(row.done)} of ${human(size)}" else human(row.done))
-                                append(" Â· ")
+                                append(" · ")
                                 if (row.speed < STALLED) append("waiting for the server")
                                 else withStyle(SpanStyle(color = Pulse.Accent)) { append("${human(row.speed)}/s") }
                             }
                         }
                         Status.PAUSED -> withStyle(SpanStyle(color = Pulse.Paused)) {
-                            append("Paused" + (percent?.let { " Â· $it" } ?: "") + (size?.let { " of ${human(it)}" } ?: ""))
+                            append("Paused" + (percent?.let { " · $it" } ?: "") + (size?.let { " of ${human(it)}" } ?: ""))
                         }
                         Status.ERROR -> withStyle(SpanStyle(color = Pulse.Error)) { append(friendly(row.error)) }
                         Status.DONE -> {}
@@ -657,7 +657,7 @@ private fun ActiveCard(row: DownloadRow, onFindVideo: (String) -> Unit = {}) {
                     else -> listOfNotNull(
                         row.connections.takeIf { it > 0 }?.let { if (isTorrent(row.url)) "$it peers" else "$it conn" },
                         if (size != null && row.speed >= STALLED) eta(maxOf(0L, size - row.done) / row.speed) else null,
-                    ).joinToString(" Â· ")
+                    ).joinToString(" · ")
                 }
                 if (label.isNotEmpty()) {
                     Spacer(Modifier.width(10.dp))
@@ -715,7 +715,7 @@ private fun FinishedTile(row: DownloadRow) {
             Column(Modifier.weight(1f).padding(top = 6.dp)) {
                 Text(row.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Pulse.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    if (row.uri == null && row.savedTo == null) "Saving to Downloads..." else "${kind.label} Â· ${human(row.size ?: row.done)}",
+                    if (row.uri == null && row.savedTo == null) "Saving to Downloads..." else "${kind.label} · ${human(row.size ?: row.done)}",
                     fontSize = 12.sp, color = Pulse.Muted,
                 )
             }
@@ -761,7 +761,7 @@ private fun tileLabel(q: Quality): String = when (height(q)) {
     else -> "${height(q)}p"
 }
 
-private fun sizeText(q: Quality): String = q.size?.let { (if (q.approx) "â " else "") + human(it) } ?: q.ext.uppercase()
+private fun sizeText(q: Quality): String = q.size?.let { (if (q.approx) "≈ " else "") + human(it) } ?: q.ext.uppercase()
 
 private fun duration(seconds: Long): String =
     if (seconds >= 3600) "%d:%02d:%02d".format(seconds / 3600, seconds % 3600 / 60, seconds % 60) else "%d:%02d".format(seconds / 60, seconds % 60)
@@ -821,7 +821,7 @@ internal fun QualitySheet(url: String, onDismiss: () -> Unit) {
                 Text(found?.title ?: "Video", fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold, color = Pulse.Text,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(2.dp))
-                Text(host + (found?.duration?.takeIf { it > 0 }?.let { " Â· ${duration(it)}" } ?: ""), fontSize = 13.sp, color = Pulse.Muted)
+                Text(host + (found?.duration?.takeIf { it > 0 }?.let { " · ${duration(it)}" } ?: ""), fontSize = 13.sp, color = Pulse.Muted)
             }
             val failed = error
             when {
@@ -877,7 +877,7 @@ internal fun QualitySheet(url: String, onDismiss: () -> Unit) {
                 Icon(DownloadIcon, null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
                 val what = if (choice in audios) "audio" else tileLabel(choice)
-                Text("Download $what" + (choice.size?.let { " Â· ${human(it)}" } ?: ""), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("Download $what" + (choice.size?.let { " · ${human(it)}" } ?: ""), fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -910,7 +910,7 @@ private fun AudioTile(q: Quality, selected: Boolean, onClick: () -> Unit) {
         Spacer(Modifier.width(12.dp))
         Text("Audio only", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Pulse.Text, modifier = Modifier.weight(1f))
         Text(
-            listOfNotNull(q.ext.uppercase(), q.label.substringAfter(", ", "").ifEmpty { null }, q.size?.let { sizeText(q) }).joinToString(" Â· "),
+            listOfNotNull(q.ext.uppercase(), q.label.substringAfter(", ", "").ifEmpty { null }, q.size?.let { sizeText(q) }).joinToString(" · "),
             fontSize = 13.sp, color = Pulse.Muted,
         )
     }
@@ -928,7 +928,7 @@ private fun InfoBox(choice: Quality) {
             Icon(BoltIcon, null, tint = Pulse.Accent, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
             Text(
-                (if (speed > 0 && size != null) "About ${eta(size / speed)} at your speed Â· " else "") + "8 connections",
+                (if (speed > 0 && size != null) "About ${eta(size / speed)} at your speed · " else "") + "8 connections",
                 fontSize = 13.sp, color = Pulse.Soft,
             )
         }
