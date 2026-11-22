@@ -160,20 +160,25 @@ internal fun SettingsScreen(
             }
 
             Section("Battery") {
+                // What counts is the exemption: an exempt FastDL downloads at full speed with Battery saver on or off.
                 Info(
-                    "Battery saver",
-                    if (power.saver) "On: Android slows FastDL down with the screen off" else "Off",
-                    alert = power.saver,
+                    "Battery limits for FastDL",
+                    if (power.unrestricted) "None: downloads keep full speed, also with the screen off" else "Android limits FastDL: downloads slow down with the screen off",
+                    alert = !power.unrestricted,
                 )
                 Divider()
                 Info(
-                    "Background limits",
-                    if (power.unrestricted) "None: FastDL keeps full speed with the screen off" else "Android limits FastDL's battery use",
-                    alert = !power.unrestricted,
+                    "Battery saver",
+                    when {
+                        !power.saver -> "Off"
+                        power.unrestricted -> "On · FastDL is exempt: it doesn't slow your downloads"
+                        else -> "On · it slows FastDL down until FastDL is allowed to run without limits"
+                    },
+                    alert = power.saver && !power.unrestricted,
                 )
-                if (power.saver || !power.unrestricted) {
+                if (!power.unrestricted) {
                     TextButton(onClick = onPowerAction, modifier = Modifier.padding(start = 4.dp)) {
-                        Text(if (power.saver) "Open Battery saver settings" else "Let FastDL run without limits", color = Pulse.Accent, fontWeight = FontWeight.SemiBold)
+                        Text("Let FastDL run without limits", color = Pulse.Accent, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

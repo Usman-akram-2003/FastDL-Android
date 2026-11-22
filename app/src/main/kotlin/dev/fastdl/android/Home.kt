@@ -400,17 +400,17 @@ internal fun Screen(
             full("top") { TopBar(hasFinished = finished.isNotEmpty(), onCheckUpdates = onCheckUpdates, onSettings = { settings = true }) }
             if (downloading.isNotEmpty()) full("speed") { SpeedPanel(speed, downloading, history) }
             when {
-                power.saver && !power.saverDismissed -> full("power") {
+                // Once FastDL is exempt from Android's battery limits, Battery saver doesn't hold its downloads back
+                // (measured: full line speed with it on), so there is nothing to say. Otherwise one notice, while
+                // something downloads, whose button exempts FastDL: Battery saver itself can stay on.
+                !power.unrestricted && !power.askDismissed && active.isNotEmpty() -> full("power") {
                     PowerNotice(
-                        "Battery saver is on",
-                        "Android slows FastDL down when the screen is off or you switch apps. Big downloads go faster with it off.",
-                        "Settings", onPowerAction, onPowerDismiss,
-                    )
-                }
-                !power.saver && !power.unrestricted && !power.askDismissed && rows.isNotEmpty() -> full("power") {
-                    PowerNotice(
-                        "Keep full speed with the screen off",
-                        "Let FastDL run without Android's battery limits while it downloads.",
+                        if (power.saver) "Battery saver is slowing FastDL" else "Keep full speed with the screen off",
+                        if (power.saver) {
+                            "Let FastDL download without battery limits. Battery saver stays on for everything else."
+                        } else {
+                            "Let FastDL run without Android's battery limits while it downloads."
+                        },
                         "Allow", onPowerAction, onPowerDismiss,
                     )
                 }

@@ -142,14 +142,19 @@ class MainActivity : ComponentActivity() {
 
     private fun checkPower() {
         val pm = getSystemService(android.os.PowerManager::class.java) ?: return
-        val dismissed = getSharedPreferences("ui", MODE_PRIVATE).getBoolean("batteryAskDismissed", false)
+        // "Not now" counts for a week (it used to last forever, or only until FastDL was opened again)
+        val dismissed = System.currentTimeMillis() - getSharedPreferences("ui", MODE_PRIVATE).getLong("batteryAskDismissedAt", 0) < 7 * 24 * 60 * 60 * 1000L
         power = PowerState(pm.isPowerSaveMode, pm.isIgnoringBatteryOptimizations(packageName), askDismissed = dismissed, saverDismissed = power.saverDismissed)
     }
 
     /** The notice's button: Battery saver's settings, or Android's "let FastDL run without limits?" question. */
+    /**
+     * The battery notice's button: Android's "let FastDL run without battery limits?" question. That exemption is what
+     * matters, with or without Battery saver: an exempt app keeps downloading at full speed while it is on.
+     */
     private fun fixPower() {
-        val intents = if (power.saver) {
-            listOf(Intent(android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS))
+        val intents = if (power.unrestricted) {
+            listOf(Intent(android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS)) // already exempt: just show the setting
         } else {
             listOf(
                 Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:$packageName")),
@@ -159,13 +164,10 @@ class MainActivity : ComponentActivity() {
         intents.firstOrNull { runCatching { startActivity(it) }.isSuccess }
     }
 
+    /** "Not now": the notice stays away for a week. */
     private fun dismissPower() {
-        power = if (power.saver) {
-            power.copy(saverDismissed = true) // until FastDL is opened again
-        } else {
-            getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("batteryAskDismissed", true).apply()
-            power.copy(askDismissed = true)
-        }
+        getSharedPreferences("ui", MODE_PRIVATE).edit().putLong("batteryAskDismissedAt", System.currentTimeMillis()).apply()
+        power = power.copy(askDismissed = true)
     }
 
     /** What the update dialog shows; null = no dialog. */
