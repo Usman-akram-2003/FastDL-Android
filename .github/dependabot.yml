@@ -1,0 +1,21 @@
+# Dependabot: once a week GitHub opens a pull request with newer libraries; the tests run on it, a person merges it.
+# (yt-dlp itself updates on the phone every day; this covers the app's own libraries.)
+version: 2
+updates:
+  # Android Gradle plugin, Kotlin, Compose, OkHttp, and youtubedl-android (its yt-dlp, Python, ffmpeg, aria2c)
+  - package-ecosystem: gradle
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      android:
+        patterns: ["*"]
+
+  # The workflow's actions (checkout, setup-java, setup-gradle)
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

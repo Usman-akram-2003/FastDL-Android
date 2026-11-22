@@ -12,12 +12,12 @@ import org.json.JSONArray
 import java.io.File
 
 /**
- * Updates from GitHub: Android releases are tagged android-vX.Y.Z in the FastDL repository (never marked "latest":
- * that one belongs to Windows). The newest one with an .apk is offered; installing downloads it with FastDL's engine
+ * Updates from GitHub: the FastDL-Android repository's releases, tagged vX.Y.Z (android-vX.Y.Z while Android shared the
+ * Windows repository). The newest one with an .apk is offered; installing downloads it with FastDL's engine
  * and hands it to Android's installer. Only a build signed with the same key can replace the installed app.
  */
 object Updates {
-    private const val RELEASES = "https://api.github.com/repos/Usman-akram-2003/FastDL/releases?per_page=30"
+    private const val RELEASES = "https://api.github.com/repos/Usman-akram-2003/FastDL-Android/releases?per_page=30"
     private const val PREFS = "updates"
     private const val KEEP_MS = 30 * 60 * 1000L // GitHub allows 60 unauthenticated checks an hour: reuse an answer for 30 min
 
@@ -49,12 +49,12 @@ object Updates {
             }.also { prefs.edit().putString("json", it).putLong("at", System.currentTimeMillis()).apply() }
         val arr = JSONArray(json)
         return (0 until arr.length()).map { arr.getJSONObject(it) }
-            .filter { !it.optBoolean("draft") && it.optString("tag_name").startsWith("android-v") }
+            .filter { !it.optBoolean("draft") && Regex("""^(android-)?v\d""").containsMatchIn(it.optString("tag_name")) }
             .mapNotNull { r ->
                 val assets = r.optJSONArray("assets") ?: return@mapNotNull null
                 val apk = (0 until assets.length()).map { assets.getJSONObject(it) }
                     .firstOrNull { it.optString("name").endsWith(".apk") } ?: return@mapNotNull null
-                Release(r.optString("tag_name").removePrefix("android-v"), apk.optString("browser_download_url"), r.optString("body").take(400))
+                Release(r.optString("tag_name").removePrefix("android-").removePrefix("v"), apk.optString("browser_download_url"), r.optString("body").take(400))
             }
             .maxWithOrNull { a, b -> if (newer(a.version, b.version)) 1 else if (newer(b.version, a.version)) -1 else 0 }
     }

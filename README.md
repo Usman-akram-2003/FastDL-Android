@@ -1,6 +1,6 @@
 # FastDL for Android
 
-The Android companion to FastDL for Windows ([main README](../README.md)), in the same repository. Version 0.4:
+The Android companion to [FastDL for Windows](https://github.com/Usman-akram-2003/FastDL) (its own repository). Version 0.4:
 files, videos and torrents over many connections, pause and resume, Share → FastDL, a built-in browser that spots
 videos, a dark speed-first look.
 
@@ -62,9 +62,9 @@ To install on a phone: Settings → About phone → tap *Build number* 7 times, 
 
 ## Releasing
 
-Android has its own version (`versionName` in `app/build.gradle.kts`) and its own tags: `android-v0.1.0`. Pushing such a
-tag runs `.github/workflows/android.yml`, which tests, signs and publishes the APK as a release that is **never marked
-latest** (Windows' auto-update and Scoop follow the latest release; Windows keeps its `v1.15`-style tags).
+The version is `versionName` in `app/build.gradle.kts`; a release is a tag with the same number: `v0.4.0`. Pushing it
+runs `.github/workflows/android.yml`, which tests, signs and publishes the APK as a GitHub release; the app's *Check for
+updates* reads those releases. (Until 0.4 the app lived in the FastDL repository, tagged `android-vX.Y.Z`.)
 
 Signing needs a key that never changes (phones only install an update signed with the same key). Make it once and keep
 a backup somewhere safe:
