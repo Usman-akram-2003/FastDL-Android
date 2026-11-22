@@ -198,7 +198,7 @@ class MainActivity : ComponentActivity() {
                                 // GitHub answers 404 for a private repository: its releases can't be seen without signing in
                                 "404" in why -> "FastDL's releases aren't public yet, so this phone can't see new versions. " +
                                     "You have version $current; get newer ones from the developer."
-                                "403" in why -> "GitHub asked to wait (too many checks from this network). Try again in an hour."
+                                "403" in why || "429" in why -> "GitHub asked to wait (too many checks from this network). Try again in an hour."
                                 else -> "Couldn't reach GitHub to check for updates. Check your connection and try again."
                             },
                         )

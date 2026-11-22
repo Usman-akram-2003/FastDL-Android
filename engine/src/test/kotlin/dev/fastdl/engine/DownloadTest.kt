@@ -240,10 +240,11 @@ class DownloadTest {
         val first = download(s.url("/v1.bin"))
         val t = Thread { first.run() }
         t.start()
-        while (first.done < 256 * 1024) Thread.sleep(10)
+        val deadline = System.currentTimeMillis() + 10_000 // never hang: a failed start ends the wait too
+        while (first.done < 256 * 1024 && t.isAlive && System.currentTimeMillis() < deadline) Thread.sleep(10)
         first.pause()
         t.join(10_000)
-        assertTrue(dir.listFiles()!!.any { it.name.endsWith(".part") }, "a half-finished file to clean up")
+        assertTrue(dir.listFiles()!!.any { it.name.endsWith(".part") }, "a half-finished file to clean up (${first.error})")
         val again = download(s.url("/v1.bin")) // the app restarted: this one never ran, so it doesn't know the file's name
         again.discard()
         assertTrue(dir.listFiles()!!.isEmpty(), "left behind: ${dir.listFiles()!!.map { it.name }}")

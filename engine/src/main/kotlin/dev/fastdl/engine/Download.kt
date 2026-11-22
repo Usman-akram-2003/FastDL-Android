@@ -109,10 +109,16 @@ class Download(
         if (status != Status.DOWNLOADING) deletePartials() // otherwise run() does it once its connections have stopped
     }
 
+    /**
+     * May [discard] look for this link's half-finished file by its progress file? The app says no when another download
+     * of the same link is in the list: that file may be the other one's.
+     */
+    @Volatile var mayFindPartials = true
+
     private fun deletePartials() {
         // After an app restart the file's name is only known once the server is asked again; a cancel before that
         // finds the half-finished file through its progress file, whose first line is the link.
-        val d = dest ?: dir.listFiles { f -> f.name.endsWith(".fdl") }
+        val d = dest ?: if (!mayFindPartials) return else dir.listFiles { f -> f.name.endsWith(".fdl") }
             ?.firstOrNull { runCatching { it.useLines { lines -> lines.firstOrNull() } == url }.getOrDefault(false) }
             ?.let { File(it.path.removeSuffix(".fdl")) }
             ?: return
@@ -467,8 +473,11 @@ class Download(
                     return
                 }
                 lastError = e
-                val refused = code == 429 || code == 503 || e is java.net.ConnectException ||
-                    (e is java.net.SocketException && e.message.orEmpty().contains("reset", ignoreCase = true))
+                // Only real refusals: the server saying "too many" (429/503) or turning the connection away. A dropped
+                // connection ("reset") doesn't count: mobile networks drop them all the time, and counting them held
+                // healthy sites to 2 connections on a shaky line.
+                val refused = code == 429 || code == 503 ||
+                    (e is java.net.ConnectException && e.message.orEmpty().contains("refused", ignoreCase = true))
                 if (refused && receivingNow.get() > 0) {
                     refusals.incrementAndGet() // the others work: this site limits connections per visitor
                     if (active > connections) return // a limit was set: this one steps back, its piece goes to the others

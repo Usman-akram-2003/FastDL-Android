@@ -65,7 +65,7 @@ class DownloadService : Service() {
         // the notification's buttons
         when (intent?.action) {
             ACTION_PAUSE -> Downloads.pauseAll()
-            ACTION_CANCEL -> intent.getStringExtra("id")?.let(Downloads::remove)
+            ACTION_CANCEL -> intent.getStringExtra("id")?.let(Downloads::removeLater) // file work off the main thread
         }
         return START_NOT_STICKY
     }
@@ -86,7 +86,7 @@ class DownloadService : Service() {
     private fun notification(rows: List<DownloadRow>): Notification {
         val active = rows.filter { it.status == Status.DOWNLOADING }
         val total = active.sumOf { it.size ?: 0L }
-        val done = active.sumOf { it.done }
+        val done = active.filter { it.size != null }.sumOf { it.done } // the same downloads as total: a size-less stream would push it past 100 %
         val percent = if (total > 0) (done * 100 / total).toInt() else 0
         val speed = active.sumOf { it.speed }
         val open = PendingIntent.getActivity(
@@ -100,7 +100,7 @@ class DownloadService : Service() {
                     active.isEmpty() -> "Starting..."
                     total > 0 && speed > 0 -> "$percent%  ·  ${human(speed)}/s  ·  ${human(maxOf(0, total - done))} left"
                     total > 0 -> "$percent%  ·  waiting for the server"
-                    else -> "${human(done)}  ·  ${human(speed)}/s"
+                    else -> "${human(active.sumOf { it.done })}  ·  ${human(speed)}/s"
                 },
             )
             .setProgress(100, percent, total == 0L)

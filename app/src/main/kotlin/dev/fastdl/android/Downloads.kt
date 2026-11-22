@@ -131,21 +131,21 @@ object Downloads {
     }
 
     // ---- how many connections each site accepts (learned; forgotten after a week, sites change) ----
-    private const val WEEK = 7 * 24 * 60 * 60 * 1000L
+    private const val DAY = 24 * 60 * 60 * 1000L // a learned limit is forgotten after a day: sites change, and a bad hour shouldn't stick
 
     private fun hostOf(url: String) = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull().orEmpty()
 
     private fun siteLimit(host: String): Int? {
-        val o = runCatching { JSONObject(app.getSharedPreferences("ui", Context.MODE_PRIVATE).getString("limits", "{}")!!) }.getOrNull()
+        val o = runCatching { JSONObject(app.getSharedPreferences("ui", Context.MODE_PRIVATE).getString("siteLimits", "{}")!!) }.getOrNull()
             ?.optJSONObject(host) ?: return null
-        return o.optInt("n").takeIf { it > 0 && System.currentTimeMillis() - o.optLong("at") < WEEK }
+        return o.optInt("n").takeIf { it > 0 && System.currentTimeMillis() - o.optLong("at") < DAY }
     }
 
     private fun rememberLimit(host: String, n: Int) {
         val prefs = app.getSharedPreferences("ui", Context.MODE_PRIVATE)
-        val all = runCatching { JSONObject(prefs.getString("limits", "{}")!!) }.getOrDefault(JSONObject())
+        val all = runCatching { JSONObject(prefs.getString("siteLimits", "{}")!!) }.getOrDefault(JSONObject())
         all.put(host, JSONObject().put("n", n).put("at", System.currentTimeMillis()))
-        prefs.edit().putString("limits", all.toString()).apply()
+        prefs.edit().putString("siteLimits", all.toString()).apply()
         android.util.Log.i("FastDL", "$host accepts $n connections: its next downloads start with that many")
     }
 
@@ -193,8 +193,21 @@ object Downloads {
 
     /** The notification's Pause: every running download stops where it is (each can be resumed later). */
     fun pauseAll() {
-        synchronized(this) { items.values.filter { it.d.id in running } }.forEach { it.d.pause() }
+        val runningNow = synchronized(this) {
+            // the waiting ones too: otherwise they start the moment the running ones stop, and the data keeps flowing
+            items.values.filter { it.d.id !in running && it.d.status == Status.QUEUED && it.held == null }.forEach {
+                it.held = Status.PAUSED
+                queuedAgain.remove(it.d.id)
+            }
+            save()
+            items.values.filter { it.d.id in running }
+        }
+        runningNow.forEach { it.d.pause() }
+        refresh()
     }
+
+    /** [remove] off the main thread (the notification's Cancel: deleting a big partial file or folder takes a moment). */
+    fun removeLater(id: String) = workers.execute { remove(id) }
 
     /** A finished download from an earlier run: only listed (its file is in Downloads/FastDL). */
     private class Finished(
@@ -230,7 +243,12 @@ object Downloads {
 
     /** Off the list; an unfinished download's partial files are deleted too. A finished file stays in Downloads. */
     fun remove(id: String) {
-        val item = synchronized(this) { items.remove(id) } ?: return
+        val item = synchronized(this) {
+            val removed = items.remove(id) ?: return
+            // another download of the same link may be writing the very file a search would find: then don't search
+            (removed.d as? Download)?.mayFindPartials = items.values.none { it.d.url == removed.d.url && it.d.status != Status.DONE }
+            removed
+        }
         item.d.discard()
         synchronized(this) { save() }
         refresh()
@@ -280,7 +298,8 @@ object Downloads {
                         (s.error?.let { ", error: $it" } ?: ""))
                     if (item.d.status == Status.DONE) publish(item)
                     if (item.d.status == Status.ERROR) item.failedAt = System.currentTimeMillis()
-                    if (item.d.status == Status.DONE || item.d.status == Status.ERROR) runCatching { notifyEnd(item) }
+                    // a failure that will resume by itself once the network is back gets no "failed" notice (its card shows the state)
+                    if (item.d.status == Status.DONE || item.d.status == Status.ERROR && !item.d.retryable) runCatching { notifyEnd(item) }
                     (item.d as? Download)?.limitedTo?.let { rememberLimit(hostOf(item.d.url), it) }
                 } finally {
                     synchronized(this) {
@@ -389,7 +408,12 @@ object Downloads {
             }
             arr.put(o)
         }
-        runCatching { store.writeText(arr.toString()) }
+        // written beside, then swapped in: a kill mid-write must not leave a cut-off list (that lost every entry)
+        runCatching {
+            val tmp = File(store.path + ".tmp")
+            tmp.writeText(arr.toString())
+            java.nio.file.Files.move(tmp.toPath(), store.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        }
     }
 
     private fun restore() {
@@ -431,7 +455,7 @@ object Downloads {
     private fun forgetDeleted() {
         val gone = synchronized(this) { items.values.filter { it.d is Finished } }.filter { item ->
             val uri = item.saved?.uri ?: return@filter false
-            runCatching { app.contentResolver.query(uri, arrayOf(android.provider.MediaStore.MediaColumns._ID), null, null, null)?.use { it.count == 0 } ?: true }
+            runCatching { app.contentResolver.query(uri, arrayOf(android.provider.MediaStore.MediaColumns._ID), null, null, null)?.use { it.count == 0 } ?: false } // no answer (media index not ready): keep it
                 .getOrDefault(false)
         }
         if (gone.isEmpty()) return
