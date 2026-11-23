@@ -76,7 +76,7 @@ internal fun AppsSheet(onDismiss: () -> Unit) {
     var asking by remember { mutableStateOf<Asking?>(null) }
 
     fun openApp(app: SiteApp, pkg: String) {
-        if (!VideoButtonService.enabled(context)) {
+        if (!VideoButtonService.enabled(context) || VideoButtonService.stuck(context)) {
             asking = app to pkg
         } else {
             VideoButtonService.openWithButton(context, pkg)
@@ -127,14 +127,18 @@ internal fun AppsSheet(onDismiss: () -> Unit) {
     }
 
     asking?.let { (app, _) ->
+        val stuck = VideoButtonService.stuck(context)
         // Android 13+ blocks accessibility for apps installed from an APK until "Allow restricted settings" (App info → ⋮)
         val restricted = android.os.Build.VERSION.SDK_INT >= 33
         AlertDialog(
             onDismissRequest = { asking = null },
-            title = { Text("Turn on the download button") },
+            title = { Text(if (stuck) "Restart the download button" else "Turn on the download button") },
             text = {
                 Text(
-                    "To put a Download button on videos in ${app.name}, Android needs FastDL's accessibility switch. " +
+                    if (stuck) {
+                        "Android paused FastDL's download button (this can happen after FastDL updates). On the next screen: " +
+                            "Installed apps → FastDL download button → Off, then On again. Then come back and tap App again."
+                    } else "To put a Download button on videos in ${app.name}, Android needs FastDL's accessibility switch. " +
                         "It works only in Instagram, Facebook, YouTube and TikTok, reads only which buttons are on screen there, " +
                         "and sends nothing anywhere.\n\nOn the next screen: Installed apps → FastDL download button → On. " +
                         "Then come back and tap App again." +

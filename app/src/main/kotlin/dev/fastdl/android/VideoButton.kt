@@ -45,6 +45,9 @@ class VideoButtonService : AccessibilityService() {
             return on.split(':').any { it.equals(me, ignoreCase = true) }
         }
 
+        /** Switched on, but Android hasn't started it (seen after an update: stuck "binding" until switched off and on). */
+        fun stuck(context: Context) = enabled(context) && instance == null
+
         /** Opens [pkg] with the Download button (FastDL's Apps button → App). */
         fun openWithButton(context: Context, pkg: String) {
             session = pkg
