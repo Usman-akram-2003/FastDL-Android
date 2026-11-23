@@ -783,7 +783,7 @@ internal fun QualitySheet(url: String, onDismiss: () -> Unit) {
             try {
                 menu = Ytdl.qualities(context.applicationContext, url)
             } catch (e: Exception) {
-                android.util.Log.w("FastDL", "quality lookup failed: ${e.message}")
+                android.util.Log.w("FastDL", "quality lookup failed: ${friendlyVideoError(e.message)}") // not the message: it holds the link
                 error = friendlyVideoError(e.message)
             }
         }

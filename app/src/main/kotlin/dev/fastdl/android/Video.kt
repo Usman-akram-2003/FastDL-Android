@@ -242,7 +242,11 @@ object Ytdl {
             if (!debug) return
             // debug builds: how long, and yt-dlp's steps without IDs or links ("[Instagram] Downloading JSON metadata")
             val steps = err.orEmpty().lineSequence().filter { it.isNotBlank() && !it.startsWith("[debug] ") }
-                .map { it.replace(Regex("""https?://\S+"""), "<link>").replace(Regex("""^(\[\w+\]) [\w-]+: """), "$1 ") }.toList()
+                .filter { !it.startsWith(" ") } // a Python traceback's lines (they quote the command line and link)
+                .map {
+                    it.replace(Regex("""https?://\S+"""), "<link>").replace(Regex("""^(ERROR: )?(\[\w+\]) [\w-]+: """), "$1$2 ")
+                        .substringBefore(" (caused by")
+                }.toList()
             android.util.Log.d("FastDLLookup", "${System.currentTimeMillis() - t0} ms, cookies=${signInFile(context).let { it.isFile && it.length() > 0 }}, steps=$steps")
         }
         val response = try {
@@ -407,6 +411,8 @@ fun friendlyVideoError(message: String?): String {
         "Unsupported URL" in m -> "No video found on this page."
         "HTTP Error 429" in m -> "The site says too many requests. Wait a while, then retry."
         "Requested format is not available" in m -> "That quality isn't available any more: pick another one."
+        ("HTTP Error 404" in m || "HTTP Error 403" in m) && ("[facebook]" in m || "[Instagram]" in m) ->
+            "Facebook/Instagram didn't show this post to FastDL: it may need a sign-in. Sign in once in Apps → In FastDL, then retry."
         "Unable to download" in m || "timed out" in m || "Connection" in m -> "Can't reach the site. Check your connection and retry."
         else -> m.substringAfter("ERROR: ").lineSequence().firstOrNull()?.take(200)?.ifBlank { null } ?: "The video couldn't be downloaded."
     }

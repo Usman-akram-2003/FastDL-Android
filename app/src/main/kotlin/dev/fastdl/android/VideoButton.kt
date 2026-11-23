@@ -256,7 +256,7 @@ class VideoButtonService : AccessibilityService() {
                             startActivity(
                                 Intent(this@VideoButtonService, ShareActivity::class.java).setAction(ShareActivity.FROM_CLIPBOARD)
                                     .putExtra(ShareActivity.COPIED_AFTER, tappedAt)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION), // a fresh window, never the last one
                             )
                         }, 150) // the share window then waits for the link (Instagram makes it online first)
                     }

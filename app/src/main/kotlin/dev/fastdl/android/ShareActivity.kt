@@ -67,6 +67,12 @@ class ShareActivity : ComponentActivity() {
     }
 
     private fun handle(link: String?) {
+        if (link != null && applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            // debug builds: what kind of link, never the link (a Meta/YouTube/TikTok host name, else just "another site")
+            val host = runCatching { java.net.URI(link).host }.getOrNull().orEmpty().lowercase()
+            val known = listOf("facebook", "fb.", "instagram", "youtu", "tiktok").any { it in host }
+            android.util.Log.d("FastDLButton", "link: host=${if (known) host else "another site"} videoSite=${isVideoSite(link)}")
+        }
         when {
             link == null -> {
                 Toast.makeText(this, "No web link found in what was shared", Toast.LENGTH_LONG).show()
@@ -93,6 +99,15 @@ class ShareActivity : ComponentActivity() {
         FastDLTheme {
             QualitySheet(link, onDismiss = { finish() })
         }
+    }
+
+    /**
+     * Hidden behind another app (the user went back to it): close. A see-through window left in the background only
+     * comes back later, stale, in front of the next link (seen: a YouTube menu shown again for a Facebook tap).
+     */
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) finish()
     }
 
     override fun finish() {
