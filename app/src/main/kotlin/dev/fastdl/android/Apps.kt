@@ -44,7 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 
-/** A video site: its mobile website (opened in FastDL) and its app, if installed (opened with the bubble). */
+/** A video site: its mobile website (opened in FastDL) and its app, if installed (opened with the Download button). */
 internal data class SiteApp(val name: String, val web: String, val packages: List<String>, val color: Long)
 
 internal val SITE_APPS = listOf(
@@ -61,35 +61,26 @@ private fun installedPackage(context: Context, app: SiteApp) =
 internal fun openInFastDL(context: Context, app: SiteApp) =
     context.startActivity(Intent(context, BrowserActivity::class.java).setData(Uri.parse(app.web)))
 
-/** Opens the real app with the FastDL bubble over it (the bubble shows only for apps opened this way). */
-private fun openWithBubble(context: Context, app: SiteApp, pkg: String) {
-    BubbleService.start(context, pkg, app.name)
-    context.packageManager.getLaunchIntentForPackage(pkg)?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-}
-
-/** Which permission the "Open the app" button is explaining right now. */
-private enum class Ask { OVERLAY, USAGE }
+/** Which app the "App" button is explaining the accessibility switch for right now. */
+private typealias Asking = Pair<SiteApp, String>
 
 /**
  * The Apps sheet: Instagram, Facebook, YouTube and TikTok. "In FastDL" opens the site inside FastDL (a Download button
- * on every video); "App" opens the real app with the FastDL bubble. The first time, "App" explains and asks for the two
- * permissions the bubble needs: Display over other apps (required) and Usage access (so it hides when the app is left).
+ * on every video); "App" opens the real app with a Download button above the Share button of each video. The first
+ * time, "App" explains and opens Android's accessibility settings, where the user switches FastDL's button on.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AppsSheet(onDismiss: () -> Unit) {
     val context = LocalContext.current
-    var asking by remember { mutableStateOf<Pair<Ask, Pair<SiteApp, String>>?>(null) }
+    var asking by remember { mutableStateOf<Asking?>(null) }
 
     fun openApp(app: SiteApp, pkg: String) {
-        val prefs = context.getSharedPreferences("ui", Context.MODE_PRIVATE)
-        when {
-            !BubbleService.canShow(context) -> asking = Ask.OVERLAY to (app to pkg)
-            !BubbleService.hasUsageAccess(context) && !prefs.getBoolean("usageAsked", false) -> asking = Ask.USAGE to (app to pkg)
-            else -> {
-                openWithBubble(context, app, pkg)
-                onDismiss()
-            }
+        if (!VideoButtonService.enabled(context)) {
+            asking = app to pkg
+        } else {
+            VideoButtonService.openWithButton(context, pkg)
+            onDismiss()
         }
     }
 
@@ -102,7 +93,7 @@ internal fun AppsSheet(onDismiss: () -> Unit) {
                 Text("Download from apps", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = Pulse.Text)
                 Text(
                     "In FastDL: the site opens here, with a Download button on every video as you swipe (sign in once for reels that need it). " +
-                        "App: the real app opens with the FastDL bubble. Copy a video's link, then tap the bubble.",
+                        "App: the real app opens with a Download button above each video's Share button.",
                     fontSize = 13.sp, color = Pulse.Muted,
                 )
             }
@@ -135,43 +126,41 @@ internal fun AppsSheet(onDismiss: () -> Unit) {
         }
     }
 
-    asking?.let { (what, target) ->
-        val (app, pkg) = target
+    asking?.let { (app, _) ->
+        // Android 13+ blocks accessibility for apps installed from an APK until "Allow restricted settings" (App info → ⋮)
+        val restricted = android.os.Build.VERSION.SDK_INT >= 33
         AlertDialog(
             onDismissRequest = { asking = null },
-            title = { Text(if (what == Ask.OVERLAY) "Allow the FastDL bubble" else "Hide the bubble when you leave ${app.name}?") },
+            title = { Text("Turn on the download button") },
             text = {
                 Text(
-                    if (what == Ask.OVERLAY) {
-                        "To float over ${app.name}, Android needs \"Display over other apps\" for FastDL. " +
-                            "Turn it on for FastDL on the next screen, then come back and tap App again."
-                    } else {
-                        "With \"Usage access\", FastDL sees when you leave ${app.name} and removes the bubble at once, so it never " +
-                            "shows when you open ${app.name} yourself. Without it, hold the bubble to remove it (it also goes after 15 minutes)."
-                    },
+                    "To put a Download button on videos in ${app.name}, Android needs FastDL's accessibility switch. " +
+                        "It works only in Instagram, Facebook, YouTube and TikTok, reads only which buttons are on screen there, " +
+                        "and sends nothing anywhere.\n\nOn the next screen: Installed apps → FastDL download button → On. " +
+                        "Then come back and tap App again." +
+                        if (restricted) "\n\nIf the switch is greyed out: App info → FastDL → ⋮ (top right) → Allow restricted settings, then try again." else "",
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     asking = null
-                    val intent = if (what == Ask.OVERLAY) {
-                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                    } else {
-                        context.getSharedPreferences("ui", Context.MODE_PRIVATE).edit().putBoolean("usageAsked", true).apply()
-                        Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
-                    }
-                    runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                }) { Text(if (what == Ask.OVERLAY) "Open settings" else "Allow", color = Pulse.Accent, fontWeight = FontWeight.SemiBold) }
+                    runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                }) { Text("Open settings", color = Pulse.Accent, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    asking = null
-                    if (what == Ask.USAGE) { // without it: the bubble works, and goes after 15 minutes or a long press
-                        context.getSharedPreferences("ui", Context.MODE_PRIVATE).edit().putBoolean("usageAsked", true).apply()
-                        openWithBubble(context, app, pkg)
-                        onDismiss()
-                    }
-                }) { Text(if (what == Ask.OVERLAY) "Cancel" else "Not now", color = Pulse.Muted) }
+                if (restricted) {
+                    TextButton(onClick = {
+                        asking = null
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    }) { Text("App info", color = Pulse.Muted) }
+                } else {
+                    TextButton(onClick = { asking = null }) { Text("Cancel", color = Pulse.Muted) }
+                }
             },
         )
     }
