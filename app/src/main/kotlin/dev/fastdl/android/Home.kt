@@ -842,10 +842,21 @@ internal fun QualitySheet(url: String, onDismiss: () -> Unit) {
                         }) { Text("Open in browser", color = Pulse.Accent) }
                     }
                 }
-                found == null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp, color = Pulse.Accent)
-                    Spacer(Modifier.width(14.dp))
-                    Text("Finding qualities... (the first time takes longer)", fontSize = 14.sp, color = Pulse.Soft)
+                found == null -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp, color = Pulse.Accent)
+                        Spacer(Modifier.width(14.dp))
+                        Text("Finding qualities... (the first time takes longer)", fontSize = 14.sp, color = Pulse.Soft)
+                    }
+                    // no need to wait for the list: the download takes the lookup already running (Settings → video quality)
+                    Button(
+                        onClick = {
+                            Downloads.addVideo(url, "", Prefs.videoFormat())
+                            onDismiss()
+                        },
+                        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Pulse.Accent, contentColor = Pulse.OnAccent),
+                    ) { Text("Download now (${Prefs.videoFormat().label})", fontWeight = FontWeight.SemiBold) }
                 }
                 choice != null -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {

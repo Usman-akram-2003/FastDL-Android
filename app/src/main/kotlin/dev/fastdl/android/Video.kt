@@ -115,6 +115,22 @@ object Ytdl {
             except Exception:
                 pass
 
+            # Written by FastDL: signed out, Instagram's extractor first downloads the whole home page for a token that
+            # only its "impersonated" request uses, and that request needs curl_cffi, which Android's yt-dlp lacks. Skip
+            # that page there (one large download less per lookup); signed in, or with impersonation, nothing changes.
+            try:
+                from yt_dlp.extractor.instagram import InstagramIE as _InstagramIE
+                _instagram_init = _InstagramIE._real_initialize
+
+                def _fastdl_instagram_init(self):
+                    if not self._is_logged_in and not self._can_impersonate:
+                        return
+                    _instagram_init(self)
+
+                _InstagramIE._real_initialize = _fastdl_instagram_init
+            except Exception:
+                pass
+
             # Written by FastDL: sites whose address from the phone's DNS can't be reached (seen on a mobile network: a
             # CDN node that never answered) are looked up at Cloudflare's public DNS instead. FastDL lists them in
             # DOH_HOSTS after such a timeout; everything else uses the phone's DNS as usual.
@@ -219,7 +235,23 @@ object Ytdl {
             .addOption("--socket-timeout", stallSeconds)
             .addOption("--extractor-retries", 5)
         if (extractorArgs != null) request.addOption("--extractor-args", extractorArgs)
-        val response = YoutubeDL.getInstance().execute(request)
+        val debug = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        if (debug) request.addOption("--verbose")
+        val t0 = System.currentTimeMillis()
+        fun log(err: String?) {
+            if (!debug) return
+            // debug builds: how long, and yt-dlp's steps without IDs or links ("[Instagram] Downloading JSON metadata")
+            val steps = err.orEmpty().lineSequence().filter { it.isNotBlank() && !it.startsWith("[debug] ") }
+                .map { it.replace(Regex("""https?://\S+"""), "<link>").replace(Regex("""^(\[\w+\]) [\w-]+: """), "$1 ") }.toList()
+            android.util.Log.d("FastDLLookup", "${System.currentTimeMillis() - t0} ms, cookies=${signInFile(context).let { it.isFile && it.length() > 0 }}, steps=$steps")
+        }
+        val response = try {
+            YoutubeDL.getInstance().execute(request)
+        } catch (e: Exception) {
+            log(e.message)
+            throw e
+        }
+        log(response.err)
         val json = response.out.lineSequence().lastOrNull { it.trimStart().startsWith("{") }
             ?: throw IllegalStateException(response.err.ifBlank { "No video found on this page." })
         return json to response.err
@@ -289,22 +321,38 @@ object Ytdl {
         // 10 s that suits YouTube's lookups made such pages time out on a phone.
         val args = if (youtube) "youtube:skip=hls;player_skip=js" else null
         val stall = if (youtube) 10 else 20
-        val (json, _) = try {
-            lookup(context, url, args, stallSeconds = stall)
-        } catch (e: Exception) {
-            // the site's address from the phone's DNS didn't answer: once more, with its address from a public DNS
-            if ("timed out" in e.message.orEmpty() && usePublicDns(context, url)) lookup(context, url, args, stallSeconds = stall) else throw e
+        fun menuLookup(): JSONObject {
+            val (json, _) = try {
+                lookup(context, url, args, stallSeconds = stall)
+            } catch (e: Exception) {
+                // the site's address from the phone's DNS didn't answer: once more, with its address from a public DNS
+                if ("timed out" in e.message.orEmpty() && usePublicDns(context, url)) lookup(context, url, args, stallSeconds = stall) else throw e
+            }
+            var info = JSONObject(json)
+            // A web page with several videos comes back as a list ("entries"): the menu offers the first one that has any.
+            info.optJSONArray("entries")?.let { e ->
+                (0 until e.length()).mapNotNull { e.optJSONObject(it) }.firstOrNull { (it.optJSONArray("formats")?.length() ?: 0) > 0 }
+                    ?.let { first -> info = first.apply { if (optString("title").isEmpty()) put("title", JSONObject(json).optString("title")) } }
+            }
+            return info
         }
-        var info = JSONObject(json)
-        // A web page with several videos comes back as a list ("entries"): the menu offers the first one that has any.
-        info.optJSONArray("entries")?.let { e ->
-            (0 until e.length()).mapNotNull { e.optJSONObject(it) }.firstOrNull { (it.optJSONArray("formats")?.length() ?: 0) > 0 }
-                ?.let { first -> info = first.apply { if (optString("title").isEmpty()) put("title", JSONObject(json).optString("title")) } }
-        }
-        val keep = if (youtube) {
-            null // the download takes the full lookup started above
+        val info: JSONObject
+        val keep: File?
+        if (youtube) {
+            info = menuLookup()
+            keep = null // the download takes the full lookup started above
         } else {
-            File(context.cacheDir, "info-${url.hashCode().toUInt()}.json").apply { writeText(info.toString()) }
+            // the same lookup serves the download: "Download now" while it runs waits for it (preparedInfo), not a second one
+            val future = background.submit<File?> {
+                File(context.cacheDir, "info-${url.hashCode().toUInt()}.json").apply { writeText(menuLookup().toString()) }
+            }
+            prepared[url] = future
+            keep = try {
+                future.get()!!
+            } catch (e: java.util.concurrent.ExecutionException) {
+                throw (e.cause as? Exception) ?: e
+            }
+            info = JSONObject(keep.readText())
         }
         val duration = info.optDouble("duration", 0.0).takeIf { !it.isNaN() } ?: 0.0
         val arr = info.optJSONArray("formats") ?: JSONArray()

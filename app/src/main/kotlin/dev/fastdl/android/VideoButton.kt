@@ -101,10 +101,11 @@ class VideoButtonService : AccessibilityService() {
         val front = root?.packageName?.toString()
         val wanted = session
         // the session ends once its app has been left for 4 s: not on the moment another window shows, because the
-        // launch animation, the keyboard or a system panel can be in front briefly
+        // launch animation can be in front briefly. FastDL's own windows and the system's (notification shade, volume,
+        // recents) never end it: the user is checking the download, not leaving
         val now = android.os.SystemClock.uptimeMillis()
         if (wanted != null) {
-            if (front == wanted || front == packageName) seenAt = now else if (now - seenAt > 4000) session = null
+            if (front == wanted || front == packageName || front == null || front == "com.android.systemui") seenAt = now else if (now - seenAt > 4000) session = null
         }
         val showHere = root != null && front != packageName && session != null && front == session
         val share = if (showHere) findShare(root!!) else null
