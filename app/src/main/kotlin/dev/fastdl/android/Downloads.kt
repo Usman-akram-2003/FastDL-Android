@@ -26,6 +26,8 @@ data class DownloadRow(
     val connections: Int = 0,
     /** A video's picture (web link). */
     val thumbnail: String? = null,
+    /** A video still being looked up (see [VideoJob.finding]). */
+    val finding: Boolean = false,
 )
 
 /**
@@ -358,7 +360,7 @@ object Downloads {
                 val held = item.held
                 DownloadRow(
                     s.id, s.url, name, held ?: s.status, s.done, s.size, item.speed, if (held == Status.ERROR) item.heldError else s.error,
-                    saved?.label, saved?.uri, saved?.mime ?: mimeOf(name), s.parts, s.connections, thumbnailOf(item.d),
+                    saved?.label, saved?.uri, saved?.mime ?: mimeOf(name), s.parts, s.connections, thumbnailOf(item.d), (item.d as? VideoJob)?.finding == true,
                 )
             }
         }

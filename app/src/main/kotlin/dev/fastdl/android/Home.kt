@@ -480,6 +480,7 @@ private fun SpeedPanel(speed: Long, downloading: List<DownloadRow>, history: Lis
             Spacer(Modifier.weight(1f))
             Text(
                 when {
+                    downloading.isNotEmpty() && downloading.all { it.finding } -> "Finding the video..."
                     speed < STALLED -> "Waiting for the server..."
                     left > 0 -> "${human(left)} left · about ${eta(left / speed)}"
                     else -> ""
@@ -621,7 +622,8 @@ private fun ActiveCard(row: DownloadRow, onFindVideo: (String) -> Unit = {}) {
                                 percent?.let { append("$it · ") }
                                 append(if (size != null) "${human(row.done)} of ${human(size)}" else human(row.done))
                                 append(" · ")
-                                if (row.speed < STALLED) append("waiting for the server")
+                                if (row.finding) append("finding the video")
+                                else if (row.speed < STALLED) append("waiting for the server")
                                 else withStyle(SpanStyle(color = Pulse.Accent)) { append("${human(row.speed)}/s") }
                             }
                         }

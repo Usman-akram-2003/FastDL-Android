@@ -342,16 +342,21 @@ object Ytdl {
         // The HLS manifest is skipped too (one more round trip, no extra quality).
         // The full lookup starts right now too, side by side: its links are usually ready soon after the menu.
         if (youtube) prepare(context, url)
-        // Other sites: 20 s per stall, not 10. Ordinary web pages are often slow to send (one took 8 s on a PC), and the
-        // 10 s that suits YouTube's lookups made such pages time out on a phone.
+        // Ordinary web pages: 20 s per stall. They are often slow to send (one took 8 s on a PC), and 10 s made such pages
+        // time out on a phone. Video sites answer at once, so 10 s: a connection stuck in its handshake on mobile data
+        // (seen with Facebook: 20 s lost, then the retry took 4 s) is given up on and retried sooner.
         val args = if (youtube) "youtube:skip=hls;player_skip=js" else null
-        val stall = if (youtube) 10 else 20
+        val stall = if (isVideoSite(url)) 10 else 20
         fun menuLookup(): JSONObject {
             val (json, _) = try {
                 lookup(context, url, args, stallSeconds = stall)
             } catch (e: Exception) {
-                // the site's address from the phone's DNS didn't answer: once more, with its address from a public DNS
-                if ("timed out" in e.message.orEmpty() && usePublicDns(context, url)) lookup(context, url, args, stallSeconds = stall) else throw e
+                val message = e.message.orEmpty()
+                if ("timed out" !in message) throw e
+                // Once more, on a new connection (the stalled one usually was the only problem). Only when the site's
+                // address never answered, with its address from a public DNS: a handshake timeout means it did answer.
+                if ("handshake" !in message) usePublicDns(context, url)
+                lookup(context, url, args, stallSeconds = stall)
             }
             var info = JSONObject(json)
             // A web page with several videos comes back as a list ("entries"): the menu offers the first one that has any.
@@ -459,6 +464,9 @@ class VideoJob(
     @Volatile private var error: String? = null
     @Volatile private var file: File? = null
     @Volatile private var stopped = false
+
+    /** Waiting for the video's lookup (its links), not for the video's server: the card says "Finding the video". */
+    @Volatile var finding = false
     @Volatile private var discarded = false
 
     private val work get() = File(dir, "video-$id")
@@ -549,9 +557,11 @@ class VideoJob(
             // The quality menu's answer, if it is still fresh: no second lookup. Stream links last hours; an hour is safe.
             // YouTube: the full lookup the menu started in the background (it usually finished while the user chose)
             val waitStart = System.currentTimeMillis()
+            finding = true
             var info = infoJson?.let(::File) ?: Ytdl.preparedInfo(url) { stopped }
             // no saved answer (a restored download, or the background lookup failed): look it up here, still the fast way
             if (info == null && !stopped) info = Ytdl.appContext?.let { Ytdl.fullLookup(it, url) }
+            finding = false
             android.util.Log.i("FastDL", "video $id: links ready after ${System.currentTimeMillis() - waitStart} ms (${info?.name})")
             val saved = info?.takeIf { it.isFile && System.currentTimeMillis() - it.lastModified() < 60 * 60 * 1000L }
             try {
