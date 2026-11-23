@@ -86,15 +86,19 @@ private fun headersFor(url: String, userAgent: String, page: String): Map<String
 }
 
 /**
- * Runs in every page FastDL's browser shows (installed once per page, survives in-page navigation): every 0.7 s it finds
- * the video that takes up most of the screen and tells FastDL its page link (the reel's or post's own link, or the
- * page address on Instagram/YouTube/TikTok/Facebook reels, where the address follows the swipe) plus its file address
- * when it is a plain file. FastDL shows its Download button for exactly that video, so the button follows each swipe.
+ * Runs in every page FastDL's browser shows (once per page; in-page navigation keeps it running), like the Windows
+ * extension's button: a round ⬇ button on the corner of every video on screen, moving with it as the page scrolls or
+ * the reel is swiped, gone when the video leaves the screen. Tapping it hands FastDL that video's page link (the reel's
+ * or post's own link, else the address, which follows the swipe on Instagram/YouTube/TikTok/Facebook) and its file
+ * address when it is a plain file. The tap stops there: the video underneath doesn't also pause.
+ *
+ * The buttons sit in their own layer over the page (z-index max), built with createElement (no innerHTML: YouTube
+ * forbids it), and call FastDL with __TOKEN__, a secret made per page: the page's own scripts can't start downloads.
  */
-private const val VIDEO_SPOTTER = """
+private const val VIDEO_BUTTONS = """
 (function () {
   if (window.__fastdl) return; window.__fastdl = true;
-  var last = null;
+  var TOKEN = '__TOKEN__';
   var LINKS = 'a[href*="/reel/"],a[href*="/reels/"],a[href*="/p/"],a[href*="/videos/"],a[href*="/watch"],a[href*="/shorts/"],a[href*="/video/"]';
   function linkFor(v) {
     var a = v.closest('a[href]');
@@ -103,23 +107,62 @@ private const val VIDEO_SPOTTER = """
     var inBox = box && box.querySelector(LINKS);
     return inBox ? inBox.href : location.href;
   }
-  function tick() {
-    var best = null, bestArea = 0, vw = innerWidth, vh = innerHeight;
-    var videos = document.querySelectorAll('video');
-    for (var i = 0; i < videos.length; i++) {
-      var r = videos[i].getBoundingClientRect();
-      var w = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
-      var h = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
-      if (w * h > bestArea) { bestArea = w * h; best = videos[i]; }
+  var layer = document.createElement('div');
+  layer.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none';
+  function root() { return document.documentElement || document.body; }
+  root().appendChild(layer);
+  var buttons = new Map();
+  function stop(e) { e.stopPropagation(); e.preventDefault(); }
+  function makeButton(v) {
+    var b = document.createElement('div');
+    b.setAttribute('role', 'button');
+    b.setAttribute('aria-label', 'Download this video with FastDL');
+    b.style.cssText = 'position:fixed;width:44px;height:44px;border-radius:22px;background:#0A84C6;' +
+      'box-shadow:0 2px 10px rgba(0,0,0,.45);pointer-events:auto;display:flex;align-items:center;justify-content:center;' +
+      'touch-action:manipulation;transition:transform .12s';
+    var ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', '24'); svg.setAttribute('height', '24');
+    path.setAttribute('d', 'M12 4v11M7 10l5 5 5-5M5 20h14'); path.setAttribute('fill', 'none'); path.setAttribute('stroke', '#fff');
+    path.setAttribute('stroke-width', '2.5'); path.setAttribute('stroke-linecap', 'round'); path.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(path); b.appendChild(svg);
+    // Touch-down only stops the page from seeing it (preventDefault there would cancel the tap itself); the download
+    // starts when the finger lifts; the click and the rest are swallowed so the video doesn't also pause or open.
+    var fired = 0;
+    function fire(e) {
+      stop(e);
+      if (Date.now() - fired < 800) return; fired = Date.now();
+      b.style.transform = 'scale(.85)'; setTimeout(function () { b.style.transform = ''; }, 160);
+      var src = v.currentSrc || v.src || '';
+      try { FastDL.download(TOKEN, linkFor(v) + '\n' + (src.indexOf('http') === 0 ? src : '')); } catch (x) {}
     }
-    var msg = '';
-    if (best && bestArea > vw * vh * 0.12) {
-      var src = best.currentSrc || best.src || '';
-      msg = linkFor(best) + '\n' + (src.indexOf('http') === 0 ? src : '');
-    }
-    if (msg !== last) { last = msg; try { FastDL.current(msg); } catch (e) {} }
+    ['pointerdown', 'touchstart', 'mousedown'].forEach(function (t) { b.addEventListener(t, function (e) { e.stopPropagation(); }, true); });
+    b.addEventListener('pointerup', fire, true);
+    b.addEventListener('click', fire, true);
+    ['touchend', 'mouseup', 'dblclick'].forEach(function (t) { b.addEventListener(t, stop, true); });
+    layer.appendChild(b);
+    return b;
   }
-  setInterval(tick, 700);
+  function place() {
+    var vw = innerWidth, vh = innerHeight, seen = new Set(), videos = document.querySelectorAll('video');
+    for (var i = 0; i < videos.length && i < 40; i++) {
+      var v = videos[i], r = v.getBoundingClientRect();
+      if (r.width < 120 || r.height < 80 || r.bottom < 110 || r.top > vh - 60 || r.right < 60 || r.left > vw - 60) continue;
+      seen.add(v);
+      var b = buttons.get(v);
+      if (!b) { b = makeButton(v); buttons.set(v, b); }
+      // top-right corner, below the site's own top bar (64 px down on full-screen reels)
+      var top = Math.max(r.top, 0) + (r.top < 40 ? 64 : 10);
+      b.style.top = Math.min(top, vh - 60) + 'px';
+      b.style.left = (Math.min(r.right, vw) - 56) + 'px';
+      b.style.display = 'flex';
+    }
+    buttons.forEach(function (b, v) {
+      if (!v.isConnected) { b.remove(); buttons.delete(v); } else if (!seen.has(v)) b.style.display = 'none';
+    });
+    if (!layer.isConnected) root().appendChild(layer); // some sites rebuild the page
+    requestAnimationFrame(place);
+  }
+  requestAnimationFrame(place);
 })();
 """
 
@@ -170,14 +213,14 @@ private fun BrowserScreen(start: String, onClose: () -> Unit) {
     var quality by remember { mutableStateOf<String?>(null) }
     var web by remember { mutableStateOf<WebView?>(null) }
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-    /** The video taking up the screen right now: its page link and (when a plain file) its file address. */
-    var onScreen by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    /** The secret the page's ⬇ buttons send with a tap: calls without it (the site's own scripts) are ignored. */
+    val token = remember { java.util.UUID.randomUUID().toString() }
     // sign-ins made here are handed to yt-dlp (Share → FastDL benefits too) when the browser closes
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { runCatching { exportSignIns(context) } } }
 
-    /** The Download button for the video on screen: the quality menu for a page link, else the plain file itself. */
-    fun downloadOnScreen() {
-        val (link, file) = onScreen ?: return
+    /** A ⬇ button on a video was tapped: the quality menu for its page link, else the plain file itself. */
+    fun downloadVideo(link: String, file: String?) {
+        if (quality != null) return // a menu is already open
         val pageIsTheVideo = isVideoSite(link) || link != page || file == null
         if (pageIsTheVideo) {
             runCatching { exportSignIns(context) } // yt-dlp gets the sign-in for reels that need one
@@ -225,13 +268,11 @@ private fun BrowserScreen(start: String, onClose: () -> Unit) {
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         addJavascriptInterface(
                             object {
+                                /** A tap on a video's ⬇ button (only with this page's secret). */
                                 @android.webkit.JavascriptInterface
-                                fun current(message: String) {
-                                    post {
-                                        onScreen = message.takeIf { it.isNotBlank() }?.let { m ->
-                                            m.substringBefore('\n') to m.substringAfter('\n', "").ifBlank { null }
-                                        }
-                                    }
+                                fun download(secret: String, message: String) {
+                                    if (secret != token || message.isBlank()) return
+                                    post { downloadVideo(message.substringBefore('\n'), message.substringAfter('\n', "").ifBlank { null }) }
                                 }
                             },
                             "FastDL",
@@ -241,11 +282,10 @@ private fun BrowserScreen(start: String, onClose: () -> Unit) {
                                 page = url
                                 address = url
                                 found.clear() // a new page: what the last one played doesn't count
-                                onScreen = null
                             }
 
                             override fun onPageFinished(view: WebView, url: String) {
-                                view.evaluateJavascript(VIDEO_SPOTTER, null)
+                                view.evaluateJavascript(VIDEO_BUTTONS.replace("__TOKEN__", token), null)
                             }
 
                             // Links that would leave for an app (intent://, instagram://, fb://): stay here, in FastDL
@@ -284,27 +324,18 @@ private fun BrowserScreen(start: String, onClose: () -> Unit) {
                     }
                 },
             )
-            if (onScreen != null) {
-                // the video on screen: this button follows each swipe
-                ExtendedFloatingActionButton(
-                    onClick = ::downloadOnScreen, containerColor = Pulse.Accent, contentColor = Pulse.OnAccent, shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                    icon = { Icon(DownloadIcon, contentDescription = null) },
-                    text = { Text("Download this video", fontWeight = FontWeight.Bold) },
-                )
-                if (found.isNotEmpty()) {
-                    androidx.compose.material3.SmallFloatingActionButton(
-                        onClick = { sheet = true }, containerColor = Pulse.Surface, contentColor = Pulse.Text,
-                        modifier = Modifier.align(Alignment.BottomStart).padding(16.dp),
-                    ) { Text("${found.size}", fontWeight = FontWeight.Bold) }
+            // Each video carries its own ⬇ button (in the page). This small one, bottom-left, lists the media files the page
+            // loaded and offers "the video on this page", for pages whose videos the buttons can't reach.
+            if (found.isNotEmpty() || isVideoSite(page)) {
+                androidx.compose.material3.SmallFloatingActionButton(
+                    onClick = { sheet = true }, containerColor = Pulse.Surface, contentColor = Pulse.Text,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(16.dp),
+                ) {
+                    Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(DownloadIcon, contentDescription = "Files on this page", modifier = Modifier.size(18.dp))
+                        if (found.isNotEmpty()) Text(" ${found.size}", fontWeight = FontWeight.Bold)
+                    }
                 }
-            } else if (found.isNotEmpty() || isVideoSite(page)) {
-                ExtendedFloatingActionButton(
-                    onClick = { sheet = true }, containerColor = Pulse.Accent, contentColor = Pulse.OnAccent, shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                    icon = { Icon(DownloadIcon, contentDescription = null) },
-                    text = { Text(if (found.isEmpty()) "Download" else "Download (${found.size})", fontWeight = FontWeight.Bold) },
-                )
             }
         }
     }
