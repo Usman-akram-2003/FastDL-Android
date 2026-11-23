@@ -12,7 +12,7 @@ import androidx.activity.compose.setContent
  * whole FastDL screen. A video page shows only the quality sheet; a file starts downloading at once. Either way the
  * window closes and the download carries on in the background with its notification.
  *
- * The FastDL bubble (over Instagram, Facebook ...) opens it too, with [FROM_CLIPBOARD]: the link is the one just copied
+ * FastDL's download button (over Instagram, Facebook ...) opens it too, with [FROM_CLIPBOARD]: the link is the one just copied
  * there with Share → Copy link. Android lets an app read the clipboard only while it has the focus, so it is read once
  * this window has it.
  */
@@ -43,7 +43,7 @@ class ShareActivity : ComponentActivity() {
         }.getOrNull().orEmpty()
         val link = LINK.find(text)?.value
         if (link == null) {
-            Toast.makeText(this, "First copy the video's link: Share → Copy link. Then tap the bubble.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, VideoButtonService.HOW_TO, Toast.LENGTH_LONG).show()
             finish()
         } else {
             handle(link)

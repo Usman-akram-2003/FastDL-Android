@@ -53,6 +53,9 @@ class VideoButtonService : AccessibilityService() {
         // Copy link in the share panel that opens.
         private val SHARE = Regex("""(?i)^(share|send|send post|share post|share reel|send reel|share this video|share video)\b.*""")
         private val COPY = Regex("""(?i)^copy\s*link$""")
+
+        /** When the button can't get the link itself: the two ways the user can. */
+        const val HOW_TO = "Couldn't get this video's link. Tap Share → FastDL, or Share → Copy link and then open FastDL."
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -205,6 +208,7 @@ class VideoButtonService : AccessibilityService() {
         hide()
         if (!clickable(shareNode).performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
             busy = false
+            Toast.makeText(this, HOW_TO, Toast.LENGTH_LONG).show()
             return
         }
         var tries = 0
@@ -225,10 +229,9 @@ class VideoButtonService : AccessibilityService() {
                         }, 450) // the app puts the link on the clipboard a moment after the tap
                     }
                     ++tries < 20 -> main.postDelayed(this, 150)
-                    else -> { // no Copy link in that panel (a different layout or language): close it, say so
-                        performGlobalAction(GLOBAL_ACTION_BACK)
+                    else -> { // no Copy link in that panel (a different layout or language): leave it open, say what to tap
                         busy = false
-                        Toast.makeText(this@VideoButtonService, "FastDL couldn't find \"Copy link\" there. Use Share → FastDL instead.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this@VideoButtonService, HOW_TO, Toast.LENGTH_LONG).show()
                     }
                 }
             }
