@@ -35,6 +35,9 @@ class VideoButtonService : AccessibilityService() {
         /** The app opened from FastDL's Apps button: the button shows in it until it is left. */
         @Volatile var session: String? = null
 
+        /** When the session's app was last seen in front (or opened): 4 s away from it ends the session. */
+        @Volatile private var seenAt = 0L
+
         /** Is FastDL's download-button service switched on in Android's accessibility settings? */
         fun enabled(context: Context): Boolean {
             val me = ComponentName(context, VideoButtonService::class.java).flattenToString()
@@ -45,7 +48,7 @@ class VideoButtonService : AccessibilityService() {
         /** Opens [pkg] with the Download button (FastDL's Apps button → App). */
         fun openWithButton(context: Context, pkg: String) {
             session = pkg
-            instance?.away = 0
+            seenAt = android.os.SystemClock.uptimeMillis()
             context.packageManager.getLaunchIntentForPackage(pkg)?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         }
 
@@ -61,9 +64,8 @@ class VideoButtonService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
     private var button: View? = null
     private var params: WindowManager.LayoutParams? = null
-    /** Checks in a row that found the session's app no longer in front (2 = it was left: session over). */
-    @Volatile var away = 0
     private var busy = false
+    private var lastLog = ""
 
     override fun onServiceConnected() {
         instance = this
@@ -98,14 +100,18 @@ class VideoButtonService : AccessibilityService() {
         val root = rootInActiveWindow
         val front = root?.packageName?.toString()
         val wanted = session
-        // the session ends once its app has been left (another app or the home screen in front, twice in a row)
-        if (wanted != null && front != wanted && front != packageName) {
-            if (++away >= 2) session = null
-        } else {
-            away = 0
+        // the session ends once its app has been left for 4 s: not on the moment another window shows, because the
+        // launch animation, the keyboard or a system panel can be in front briefly
+        val now = android.os.SystemClock.uptimeMillis()
+        if (wanted != null) {
+            if (front == wanted || front == packageName) seenAt = now else if (now - seenAt > 4000) session = null
         }
         val showHere = root != null && front != packageName && session != null && front == session
         val share = if (showHere) findShare(root!!) else null
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) { // app names and whether a Share button was found: never anything on the screen
+            val line = "front=$front session=$session share=${share != null}"
+            if (line != lastLog) android.util.Log.d("FastDLButton", line).also { lastLog = line }
+        }
         if (share == null) hide() else show(share)
     }
 
@@ -144,13 +150,22 @@ class VideoButtonService : AccessibilityService() {
         return null
     }
 
+    /** Debug builds only: logs app names and Android view IDs (the apps' internal button names), never on-screen text. */
+    private fun debug(line: String) {
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) android.util.Log.d("FastDLButton", line)
+    }
+
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
     private fun show(share: Rect) {
         val wm = getSystemService(WindowManager::class.java)
         val size = dp(46)
-        val x = (share.centerX() - size / 2).coerceAtLeast(0)
-        val y = (share.top - size - dp(10)).coerceAtLeast(0)
+        // beside Share, never over it: to its right when there is room (feed rows), else to its left (the right-hand
+        // column of reels and shorts)
+        val screenW = resources.displayMetrics.widthPixels
+        val gap = dp(8)
+        val x = if (share.right + gap + size <= screenW) share.right + gap else (share.left - gap - size).coerceAtLeast(0)
+        val y = (share.centerY() - size / 2).coerceAtLeast(0)
         val existing = button
         if (existing != null) {
             params?.let { p ->
@@ -175,7 +190,8 @@ class VideoButtonService : AccessibilityService() {
         }
         val p = WindowManager.LayoutParams(
             size, size, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, // x, y are screen coordinates, like the Share button's
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -198,15 +214,18 @@ class VideoButtonService : AccessibilityService() {
      * link (Android lets an app read the clipboard only while it has the focus) and opens the quality menu.
      */
     private fun download() {
-        val root = rootInActiveWindow ?: return
-        val target = findShare(root) ?: return
+        debug("tap")
+        val root = rootInActiveWindow ?: return debug("tap: no active window")
+        val target = findShare(root) ?: return debug("tap: no Share button now, front=${root.packageName}")
         val shareNode = forEachNode(root) { n ->
             val r = Rect().also(n::getBoundsInScreen)
             r == target
-        } ?: return
+        } ?: return debug("tap: Share button gone")
+        debug("tap: pressing id=${shareNode.viewIdResourceName} clickable=${clickable(shareNode).viewIdResourceName}")
         busy = true
         hide()
-        if (!clickable(shareNode).performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+        val tappedAt = System.currentTimeMillis()
+        if (!press(shareNode)) {
             busy = false
             Toast.makeText(this, HOW_TO, Toast.LENGTH_LONG).show()
             return
@@ -215,21 +234,47 @@ class VideoButtonService : AccessibilityService() {
         val findCopy = object : Runnable {
             override fun run() {
                 val copy = rootInActiveWindow?.let { r ->
-                    forEachNode(r) { n -> COPY.matches((n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()) && n.isVisibleToUser }
+                    forEachNode(r) { n -> COPY.matches((n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()) }
+                }
+                if (copy != null && !copy.isVisibleToUser && ++tries < 20) {
+                    // Instagram's share row: Copy link is its last button, off the screen's edge. Scroll it into view.
+                    var row: AccessibilityNodeInfo? = copy.parent
+                    while (row != null && !row.isScrollable) row = row.parent
+                    val shown = copy.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id) ||
+                        row?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true
+                    debug("copy: off screen, scrolled=$shown")
+                    main.postDelayed(this, 250)
+                    return
                 }
                 when {
                     copy != null -> {
-                        clickable(copy).performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        val pressed = press(copy)
+                        debug("copy: id=${copy.viewIdResourceName} clickable=${clickable(copy).viewIdResourceName} pressed=$pressed")
                         main.postDelayed({
                             busy = false
                             startActivity(
                                 Intent(this@VideoButtonService, ShareActivity::class.java).setAction(ShareActivity.FROM_CLIPBOARD)
+                                    .putExtra(ShareActivity.COPIED_AFTER, tappedAt)
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
                             )
-                        }, 450) // the app puts the link on the clipboard a moment after the tap
+                        }, 150) // the share window then waits for the link (Instagram makes it online first)
                     }
                     ++tries < 20 -> main.postDelayed(this, 150)
                     else -> { // no Copy link in that panel (a different layout or language): leave it open, say what to tap
+                        rootInActiveWindow?.let { r ->
+                            val ids = mutableListOf<String>()
+                            forEachNode(r) { n -> if (n.isClickable && n.isVisibleToUser) ids += n.viewIdResourceName ?: "-"; false }
+                            debug("no Copy link; front=${r.packageName} clickable ids=$ids")
+                            // the share row's buttons (all id "button"): their labels, like "Copy link" or "Add to story"
+                            forEachNode(r) { n ->
+                                if (n.viewIdResourceName.orEmpty().endsWith("/button")) {
+                                    val labels = mutableListOf<String>()
+                                    forEachNode(n) { c -> (c.text ?: c.contentDescription)?.let { labels += "\"$it\"" }; false }
+                                    debug("row button: visible=${n.isVisibleToUser} labels=$labels")
+                                }
+                                false
+                            }
+                        }
                         busy = false
                         Toast.makeText(this@VideoButtonService, HOW_TO, Toast.LENGTH_LONG).show()
                     }
@@ -237,6 +282,21 @@ class VideoButtonService : AccessibilityService() {
             }
         }
         main.postDelayed(findCopy, 250)
+    }
+
+    /**
+     * Presses [node] like a finger would: its click action, or, when the app ignores that (some Instagram buttons only
+     * react to real touches), a tap gesture at its middle. False if it is off the screen.
+     */
+    private fun press(node: AccessibilityNodeInfo): Boolean {
+        if (clickable(node).performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        val r = Rect().also(node::getBoundsInScreen)
+        if (r.isEmpty || r.right <= 0 || r.bottom <= 0) return false
+        val path = android.graphics.Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }
+        val tap = android.accessibilityservice.GestureDescription.Builder()
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 60)).build()
+        debug("press: tap gesture")
+        return dispatchGesture(tap, null, null)
     }
 
     /** The node itself if it can be clicked, else its nearest clickable parent (icons often sit inside the button). */

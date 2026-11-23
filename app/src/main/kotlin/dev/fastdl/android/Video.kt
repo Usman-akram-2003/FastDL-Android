@@ -355,6 +355,7 @@ fun friendlyVideoError(message: String?): String {
             "YouTube wants a sign-in to prove you're not a bot. Try again later, or on another network (Wi-Fi / mobile data)."
         "Private video" in m || "members-only" in m -> "This video is private or for members only."
         "DRM" in m -> "This video is DRM-protected: it can't be downloaded."
+        "No video formats found" in m -> "This post has no video, only photos. FastDL downloads videos."
         "Unsupported URL" in m -> "No video found on this page."
         "HTTP Error 429" in m -> "The site says too many requests. Wait a while, then retry."
         "Requested format is not available" in m -> "That quality isn't available any more: pick another one."

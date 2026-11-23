@@ -6,6 +6,7 @@
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true"
     android:notificationTimeout="150"
     android:description="@string/video_button_description"
     android:packageNames="com.instagram.android,com.instagram.lite,com.facebook.katana,com.facebook.lite,com.google.android.youtube,com.zhiliaoapp.musically,com.ss.android.ugc.trill" />

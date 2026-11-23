@@ -19,6 +19,9 @@ import androidx.activity.compose.setContent
 class ShareActivity : ComponentActivity() {
     companion object {
         const val FROM_CLIPBOARD = "dev.fastdl.android.FROM_CLIPBOARD"
+
+        /** With [FROM_CLIPBOARD]: the time of the tap (ms); only a link copied after it is taken. */
+        const val COPIED_AFTER = "copiedAfter"
     }
 
     private var waitingForClipboard = false
@@ -38,15 +41,28 @@ class ShareActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus || !waitingForClipboard) return
         waitingForClipboard = false
-        val text = runCatching {
-            getSystemService(ClipboardManager::class.java)?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
-        }.getOrNull().orEmpty()
-        val link = LINK.find(text)?.value
-        if (link == null) {
-            Toast.makeText(this, VideoButtonService.HOW_TO, Toast.LENGTH_LONG).show()
-            finish()
-        } else {
-            handle(link)
+        readCopiedLink(intent.getLongExtra(COPIED_AFTER, 0L), System.currentTimeMillis() + 6000)
+    }
+
+    /**
+     * The link the app copied after [after] (the tap). Instagram makes its share link online first, so it may arrive a
+     * second or two later: checks every 250 ms until [deadline]. An older clip is skipped so a previous link is never
+     * downloaded by mistake. Android lets an app read the clipboard only while it has the focus, so this window reads it.
+     */
+    private fun readCopiedLink(after: Long, deadline: Long) {
+        val clip = runCatching { getSystemService(ClipboardManager::class.java)?.primaryClip }.getOrNull()
+        val fresh = clip != null && (after == 0L || clip.description.timestamp >= after - 1000)
+        val link = if (fresh) LINK.find(clip!!.getItemAt(0)?.coerceToText(this)?.toString().orEmpty())?.value else null
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) { // times and yes/no only, never the clip
+            android.util.Log.d("FastDLButton", "clip: has=${runCatching { getSystemService(ClipboardManager::class.java)?.hasPrimaryClip() }.getOrNull()} focus=${hasWindowFocus()} at=${clip?.description?.timestamp} tap=$after fresh=$fresh link=${link != null}")
+        }
+        when {
+            link != null -> handle(link)
+            System.currentTimeMillis() < deadline && !isFinishing -> window.decorView.postDelayed({ readCopiedLink(after, deadline) }, 250)
+            else -> {
+                Toast.makeText(this, VideoButtonService.HOW_TO, Toast.LENGTH_LONG).show()
+                finish()
+            }
         }
     }
 
