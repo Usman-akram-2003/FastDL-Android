@@ -131,6 +131,27 @@ object Ytdl {
             except Exception:
                 pass
 
+            # Written by FastDL, debug builds only: how long each page took and how big it was (no addresses), to find
+            # slow lookups. Printed to stderr, which FastDL's debug log keeps.
+            if ${if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) "True" else "False"}:
+                try:
+                    import sys as _sys, time as _time
+                    from yt_dlp.extractor.common import InfoExtractor as _IE
+                    _download_webpage_handle = _IE._download_webpage_handle
+
+                    def _timed_download_webpage_handle(self, url_or_request, video_id, note=None, *args, **kwargs):
+                        t, size = _time.time(), 0
+                        try:
+                            res = _download_webpage_handle(self, url_or_request, video_id, note, *args, **kwargs)
+                            size = len(res[0]) if isinstance(res, tuple) and isinstance(res[0], str) else 0
+                            return res
+                        finally:
+                            print('[timing] %s: %.1f s, %d KB' % (note if isinstance(note, str) else 'webpage', _time.time() - t, size // 1024), file=_sys.stderr)
+
+                    _IE._download_webpage_handle = _timed_download_webpage_handle
+                except Exception:
+                    pass
+
             # Written by FastDL: sites whose address from the phone's DNS can't be reached (seen on a mobile network: a
             # CDN node that never answered) are looked up at Cloudflare's public DNS instead. FastDL lists them in
             # DOH_HOSTS after such a timeout; everything else uses the phone's DNS as usual.
