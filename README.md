@@ -35,8 +35,8 @@ videos, light and dark themes.
   with the browser's cookies.
 - **Background**: a notification shows progress while anything downloads; finished files land in
   **Downloads/FastDL**. Up to 3 downloads at a time; the rest wait.
-- **Stays current**: yt-dlp updates itself daily (YouTube breaks old versions); the app offers its own updates
-  (⋮ → Check for updates, and an *Update now* dialog when it opens). Python, ffmpeg and QuickJS come inside the app,
+- **Stays current**: yt-dlp updates itself daily (YouTube breaks old versions); the app tells you about its own updates
+  (⋮ → Check for updates, and when it opens) and opens the download page. Python, ffmpeg and QuickJS come inside the app,
   so they change with app updates; Dependabot proposes newer libraries weekly.
 
 ## Not yet
@@ -59,8 +59,8 @@ Needs JDK 17+ and the Android SDK (platform 35). With Android Studio: open this 
 
 ```
 gradlew :engine:test          # engine tests against local servers (no phone needed)
-gradlew :app:assembleDebug    # app/build/outputs/apk/debug/app-debug.apk
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+gradlew :app:assembleDebug    # app/build/outputs/apk/debug/app-universal-debug.apk
+adb install -r app/build/outputs/apk/debug/app-universal-debug.apk
 ```
 
 To install on a phone: Settings → About phone → tap *Build number* 7 times, then Developer options → *USB debugging*.
@@ -80,3 +80,11 @@ keytool -genkeypair -v -keystore fastdl-release.jks -alias fastdl -keyalg RSA -k
 
 Then add repository secrets: `ANDROID_KEYSTORE_BASE64` (the .jks file, base64), `ANDROID_KEYSTORE_PASSWORD`,
 `ANDROID_KEY_ALIAS` (`fastdl`), `ANDROID_KEY_PASSWORD`.
+
+For release builds on your own PC, put the key next to this file and its passwords in `keystore.properties`
+(`storeFile`, `storePassword`, `keyAlias`, `keyPassword`). Git ignores both: never commit either one.
+
+## License
+
+GPL-3.0, see [LICENSE](LICENSE). The APK includes [youtubedl-android](https://github.com/JunkFood02/youtubedl-android)
+(GPL-3.0) with Python, yt-dlp, ffmpeg and QuickJS, and [aria2](https://github.com/aria2/aria2) (GPL-2.0 or later).

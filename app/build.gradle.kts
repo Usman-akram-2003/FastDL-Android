@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -25,16 +27,30 @@ android {
         }
     }
 
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
+        }
+    }
+
     signingConfigs {
-        // Release builds are signed with the key the environment names (CI secrets). The same key must sign every
-        // release, or phones refuse to install an update over the previous version.
-        val keystore = System.getenv("FASTDL_KEYSTORE")
+        // Release builds are signed with the key the environment names (CI secrets), else with keystore.properties on
+        // this PC (git-ignored, like the key). Never write a password here: this file is public. The same key must
+        // sign every release, or phones refuse to install an update over the previous version.
+        val local = Properties().apply {
+            rootProject.file("keystore.properties").takeIf { it.isFile }?.inputStream()?.use(::load)
+        }
+        fun key(env: String, name: String): String? = System.getenv(env) ?: local.getProperty(name)
+        val keystore = key("FASTDL_KEYSTORE", "storeFile")
         if (keystore != null) {
             create("release") {
-                storeFile = file(keystore)
-                storePassword = System.getenv("FASTDL_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("FASTDL_KEY_ALIAS")
-                keyPassword = System.getenv("FASTDL_KEY_PASSWORD")
+                storeFile = rootProject.file(keystore)
+                storePassword = key("FASTDL_KEYSTORE_PASSWORD", "storePassword")
+                keyAlias = key("FASTDL_KEY_ALIAS", "keyAlias")
+                keyPassword = key("FASTDL_KEY_PASSWORD", "keyPassword")
             }
         }
     }

@@ -105,7 +105,7 @@ class MainActivity : ComponentActivity() {
                     power = power, onPowerAction = ::fixPower, onPowerDismiss = ::dismissPower, onFindVideo = { videoLink = it },
                 )
                 videoLink?.let { QualitySheet(it, onDismiss = { videoLink = null }) }
-                updateUi?.let { UpdateDialog(it, Updates.current(this), onLater = { updateUi = null }, onUpdate = ::installUpdate) }
+                updateUi?.let { UpdateDialog(it, Updates.current(this), onLater = { updateUi = null }, onUpdate = ::openUpdate) }
             }
         }
     }
@@ -210,12 +210,9 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
-    private fun installUpdate(release: Updates.Release) {
-        updateUi = UpdateUi(release, progress = 0f)
-        Thread {
-            val problem = Updates.install(applicationContext, release) { p -> runOnUiThread { updateUi = updateUi?.copy(progress = p) } }
-            runOnUiThread { updateUi = if (problem == null) null else UpdateUi(release, message = problem) }
-        }.start()
+    private fun openUpdate(release: Updates.Release) {
+        Updates.open(this, release)
+        updateUi = null
     }
 
     /** Video pages get the quality menu; anything else is downloaded as a file. False = not a web link. */
@@ -278,18 +275,17 @@ internal fun AddDialog(onDismiss: () -> Unit, onAdd: (String) -> Boolean) {
 
 // ---- updates ----
 
-/** The update dialog's state: a release to offer (or null), a check running, the download's progress, a message. */
+/** The update dialog's state: a release to offer (or null), a check running, a message. */
 data class UpdateUi(
     val release: Updates.Release?,
     val checking: Boolean = false,
-    val progress: Float? = null,
     val message: String? = null,
 )
 
 @Composable
 private fun UpdateDialog(ui: UpdateUi, current: String, onLater: () -> Unit, onUpdate: (Updates.Release) -> Unit) {
     val release = ui.release
-    val busy = ui.checking || ui.progress != null
+    val busy = ui.checking
     AlertDialog(
         onDismissRequest = { if (!busy) onLater() },
         title = { Text(if (ui.checking) "Checking for updates" else if (release != null) "Update available" else "Updates") },
@@ -302,18 +298,12 @@ private fun UpdateDialog(ui: UpdateUi, current: String, onLater: () -> Unit, onU
                         Text("Asking GitHub...")
                     }
                 } else if (release != null) {
-                    Text("FastDL ${release.version} is ready to install. You have $current.")
+                    Text("FastDL ${release.version} is out. You have $current.")
                     if (release.notes.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
                         Text(release.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 6, overflow = TextOverflow.Ellipsis)
                     }
-                }
-                ui.progress?.let { p ->
-                    Spacer(Modifier.height(14.dp))
-                    LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth(), strokeCap = StrokeCap.Round)
-                    Spacer(Modifier.height(6.dp))
-                    Text("Downloading the update... ${(p * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
                 }
                 ui.message?.let {
                     Spacer(Modifier.height(8.dp))
@@ -324,7 +314,7 @@ private fun UpdateDialog(ui: UpdateUi, current: String, onLater: () -> Unit, onU
         confirmButton = {
             when {
                 busy -> {}
-                release != null -> TextButton(onClick = { onUpdate(release) }) { Text("Update now") }
+                release != null -> TextButton(onClick = { onUpdate(release) }) { Text("Open download page") }
                 else -> TextButton(onClick = onLater) { Text("OK") }
             }
         },

@@ -5,3 +5,9 @@ local.properties
 *.iml
 captures/
 .kotlin/
+
+# the signing key and its passwords: never in git
+*.jks
+*.keystore
+*.p12
+keystore.properties

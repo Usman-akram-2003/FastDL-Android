@@ -1,17 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Apps button: FastDL may see whether these video apps are installed (Android 11+ hides other apps otherwise) -->
-    <queries>
-        <package android:name="com.instagram.android" />
-        <package android:name="com.instagram.lite" />
-        <package android:name="com.facebook.katana" />
-        <package android:name="com.facebook.lite" />
-        <package android:name="com.google.android.youtube" />
-        <package android:name="com.zhiliaoapp.musically" />
-        <package android:name="com.ss.android.ugc.trill" />
-    </queries>
-
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- notice when the connection comes back, to continue downloads that failed while it was gone -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -21,8 +10,6 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- asked only when the user taps "Allow" on FastDL's battery notice: full speed with the screen off -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <!-- Update now: hand a downloaded FastDL update to Android's installer (Android asks the user once) -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:label="@string/app_name"
@@ -94,34 +81,10 @@
             </intent-filter>
         </activity>
 
-        <!-- lets Android's installer read the downloaded update (and nothing else: see res/xml/file_paths.xml) -->
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.files"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>
-
         <service
             android:name=".DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
-        <!-- the Download button inside Instagram, Facebook, YouTube, TikTok (Android accessibility, only those apps) -->
-        <service
-            android:name=".VideoButtonService"
-            android:exported="true"
-            android:label="@string/video_button_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/video_button_service" />
-        </service>
     </application>
 </manifest>
