@@ -35,6 +35,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.collectAsState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -181,6 +183,32 @@ internal fun SettingsScreen(
                         Text("Let FastDL run without limits", color = Pulse.Accent, fontWeight = FontWeight.SemiBold)
                     }
                 }
+            }
+
+            Section("Account") {
+                val account by Account.state.collectAsState()
+                var asking by remember { mutableStateOf(false) }
+                var problem by remember { mutableStateOf<String?>(null) }
+                Info("Signed in with Google", account.email ?: "—")
+                problem?.let { Info("Couldn't delete the account", it, alert = true) }
+                Row(Modifier.padding(start = 4.dp)) {
+                    TextButton(onClick = { Thread { Account.signOut() }.start() }) {
+                        Text("Sign out", color = Pulse.Accent, fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton(onClick = { asking = true }) { Text("Delete my account", color = Pulse.Error, fontWeight = FontWeight.SemiBold) }
+                }
+                if (asking) AlertDialog(
+                    onDismissRequest = { asking = false },
+                    title = { Text("Delete your FastDL account?") },
+                    text = { Text("Your account and its device list are deleted for good, and FastDL signs out. Your downloads and files stay on this phone.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            asking = false
+                            Thread { problem = Account.delete() }.start()
+                        }) { Text("Delete", color = Pulse.Error, fontWeight = FontWeight.SemiBold) }
+                    },
+                    dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel", color = Pulse.Muted) } },
+                )
             }
 
             Section("Sign-ins") {

@@ -100,11 +100,16 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         setContent {
             FastDLTheme {
-                Screen(
-                    onAdd = ::route, onCheckUpdates = ::checkUpdates, copied = copiedLink, onCopiedDone = { copiedLink = null },
-                    power = power, onPowerAction = ::fixPower, onPowerDismiss = ::dismissPower, onFindVideo = { videoLink = it },
-                )
-                videoLink?.let { QualitySheet(it, onDismiss = { videoLink = null }) }
+                val account by Account.state.collectAsState()
+                if (!account.allowed) {
+                    SignInScreen(this) // signed out: nothing else until then
+                } else {
+                    Screen(
+                        onAdd = ::route, onCheckUpdates = ::checkUpdates, copied = copiedLink, onCopiedDone = { copiedLink = null },
+                        power = power, onPowerAction = ::fixPower, onPowerDismiss = ::dismissPower, onFindVideo = { videoLink = it },
+                    )
+                    videoLink?.let { QualitySheet(it, onDismiss = { videoLink = null }) }
+                }
                 updateUi?.let { UpdateDialog(it, Updates.current(this), onLater = { updateUi = null }, onUpdate = ::openUpdate) }
             }
         }
@@ -176,6 +181,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         Ytdl.updateIfDue(applicationContext) // the daily yt-dlp update, also when the app has been running for days
+        Account.checkIfDue(applicationContext) // the sign-in check: at start, then once a day
         // Every time FastDL comes to the front, a newer version that is waiting is offered ("Later" hides it until then).
         if (updateUi == null) Thread {
             val release = Updates.available(applicationContext)
@@ -231,6 +237,11 @@ class MainActivity : ComponentActivity() {
 
     /** A link shared to FastDL, or opened with it. */
     private fun take(intent: Intent?) {
+        if (intent?.data?.toString()?.startsWith(Account.CALLBACK) == true) { // back from Google sign-in
+            val uri = intent.data!!
+            Thread { Account.finish(applicationContext, uri) }.start()
+            return
+        }
         val text = when (intent?.action) {
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
             Intent.ACTION_VIEW -> intent.dataString

@@ -15,6 +15,11 @@ class ShareActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Downloads.init(this)
+        if (!Account.allowed()) { // signed out: FastDL's own screen asks to sign in first
+            Toast.makeText(this, "Sign in to FastDL first, then share the link again.", Toast.LENGTH_LONG).show()
+            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return finish()
+        }
         handle(linkFrom(intent))
     }
 

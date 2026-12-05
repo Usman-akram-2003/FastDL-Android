@@ -27,6 +27,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- back from Google sign-in (Account.kt): the code is useless without this app's own PKCE verifier -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dev.fastdl.android" android:host="auth" android:path="/callback" />
+            </intent-filter>
         </activity>
 
         <!-- Links from other apps: a see-through window over that app (only the quality sheet, or a short message),
