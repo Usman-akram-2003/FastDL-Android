@@ -31,6 +31,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -55,6 +66,12 @@ import android.util.Base64
 object Account {
     private const val URL = "https://viuochfrzqodtrvgmtij.supabase.co"
     private const val KEY = "sb_publishable_yhLVLNRSnAl92s3sndtJ7g_xIWwH9s2" // public (publishable); never the secret key
+    // Tokens, check-in, sign-out and deleting the account go through FastDL's relay (supabase/relay-worker.js in the FastDL
+    // repository) when it is set: some networks block supabase.co (seen: a mobile carrier in Pakistan). Empty: straight to URL.
+    private const val RELAY = ""
+    // The Google Cloud "Web application" client's ID (public; the one in Supabase's Google provider). Set: Google's own
+    // account picker signs in (no browser). Empty: the Chrome tab.
+    private const val WEB_CLIENT_ID = ""
     const val CALLBACK = "dev.fastdl.android://auth/callback"
     private const val GRACE = 7 * 86_400_000L
     private const val CHECK_EVERY = 86_400_000L
@@ -97,7 +114,7 @@ object Account {
 
     // ---- Supabase ----
     private fun call(path: String, body: JSONObject, token: String? = null): String? {
-        val req = Request.Builder().url(URL + path)
+        val req = Request.Builder().url(RELAY.ifEmpty { URL } + path)
             .header("apikey", KEY).header("Authorization", "Bearer " + (token ?: KEY))
             .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         Downloads.client.newCall(req).execute().use { r ->
@@ -138,7 +155,43 @@ object Account {
 
     // ---- what the app does ----
 
-    /** "Sign in with Google": opens Google's sign-in in a Chrome tab. */
+    /**
+     * "Sign in with Google": Google's own account picker on the phone, then FastDL's server through the relay. No
+     * browser, so it also works where supabase.co is blocked. No Google services or no account picker: the Chrome tab.
+     * Call from the main thread.
+     */
+    suspend fun signInWithGoogle(activity: Activity) {
+        if (WEB_CLIENT_ID.isEmpty()) return signIn(activity)
+        val raw = random(32) // Supabase checks that Google's token carries this nonce's SHA-256: the token is for this sign-in only
+        val hashed = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString("") { "%02x".format(it) }
+        val option = GetGoogleIdOption.Builder().setServerClientId(WEB_CLIENT_ID).setFilterByAuthorizedAccounts(false).setNonce(hashed).build()
+        val idToken = try {
+            val got = CredentialManager.create(activity).getCredential(activity, GetCredentialRequest.Builder().addCredentialOption(option).build()).credential
+            if (got is CustomCredential && got.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) GoogleIdTokenCredential.createFrom(got.data).idToken else null
+        } catch (e: GetCredentialCancellationException) {
+            return // the user closed the picker
+        } catch (e: GetCredentialException) {
+            null // no Google account on the phone, no Google services: the browser instead
+        }
+        if (idToken == null) return signIn(activity)
+        withContext(Dispatchers.IO) { finishWithIdToken(activity.applicationContext, idToken, raw) }
+    }
+
+    @Synchronized
+    private fun finishWithIdToken(context: Context, idToken: String, nonce: String) {
+        s.put("message", "")
+        save(busy = true)
+        try {
+            checkIn(context, tokens("id_token", JSONObject().put("provider", "google").put("id_token", idToken).put("nonce", nonce)))
+            lastAttempt = System.currentTimeMillis()
+        } catch (e: SignedOut) {
+            forget("Google sign-in was refused. Try again.")
+        } catch (e: Exception) {
+            forget("Couldn't reach FastDL's server. Check your connection and try again.")
+        }
+    }
+
+    /** The browser way: opens Google's sign-in in a Chrome tab (it comes back to [CALLBACK]). */
     @Synchronized
     fun signIn(activity: Activity) {
         val verifier = random(48)
@@ -225,6 +278,7 @@ object Account {
 /** Shown instead of FastDL's screen until the user is signed in. */
 @Composable
 internal fun SignInScreen(activity: Activity) {
+    val scope = rememberCoroutineScope()
     val a by Account.state.collectAsState()
     val off = a.status == "disabled"
     Column(
@@ -241,7 +295,12 @@ internal fun SignInScreen(activity: Activity) {
         )
         Spacer(Modifier.height(24.dp))
         Button(
-            onClick = { Thread { if (off) Account.signOut(); activity.runOnUiThread { Account.signIn(activity) } }.start() },
+            onClick = {
+                scope.launch {
+                    if (off) withContext(Dispatchers.IO) { Account.signOut() } // deactivated: sign in with another account
+                    Account.signInWithGoogle(activity)
+                }
+            },
             enabled = !a.busy, shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Pulse.Accent, contentColor = Pulse.OnAccent),
         ) { Text(if (a.busy) "Signing in..." else if (off) "Use another Google account" else "Sign in with Google", fontWeight = FontWeight.SemiBold) }
