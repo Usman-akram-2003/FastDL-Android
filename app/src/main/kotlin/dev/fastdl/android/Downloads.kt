@@ -93,6 +93,7 @@ object Downloads {
     /** Returns false for something that isn't an http(s) or magnet link. Torrents (magnet, .torrent) go to aria2c. */
     fun add(url: String, headers: Map<String, String> = emptyMap()): Boolean {
         if (!Account.allowed()) return false // signed out: the sign-in screen shows instead
+        Account.checkIfDue(app, 60_000) // an admin's Deactivate or Sign out counts from the next download on
         val clean = url.trim()
         if (!Regex("""(?i)^(https?://|magnet:\?)\S+$""").matches(clean)) return false
         synchronized(this) {
@@ -127,6 +128,7 @@ object Downloads {
     /** A video in the quality the user picked (from [Ytdl.qualities]). */
     fun addVideo(url: String, title: String, quality: Quality, infoJson: String? = null, thumbnail: String? = null) {
         if (!Account.allowed()) return
+        Account.checkIfDue(app, 60_000)
         synchronized(this) {
             val id = UUID.randomUUID().toString().take(8)
             items[id] = Item(VideoJob(id, url, title, quality, dir, infoJson, thumbnail))

@@ -74,7 +74,7 @@ object Account {
     private const val WEB_CLIENT_ID = "486367362053-hdsbeorpcu3hfcnubkv3hrtdvktjdmt2.apps.googleusercontent.com"
     const val CALLBACK = "dev.fastdl.android://auth/callback"
     private const val GRACE = 7 * 86_400_000L
-    private const val CHECK_EVERY = 86_400_000L
+    private const val CHECK_EVERY = 15 * 60_000L // also when FastDL comes to the front and on new downloads (at most once a minute)
     private const val PENDING = 10 * 60_000L // a sign-in started in the browser must finish within 10 minutes
 
     data class State(val allowed: Boolean = false, val email: String? = null, val status: String? = null, val message: String? = null, val busy: Boolean = false)
@@ -86,7 +86,7 @@ object Account {
 
     private lateinit var file: File
     private var s = JSONObject()
-    private var lastAttempt = 0L
+    private val lastAttempt = java.util.concurrent.atomic.AtomicLong(0) // no lock: read on the main thread while a check runs
 
     @Synchronized
     fun init(context: Context) {
@@ -183,7 +183,7 @@ object Account {
         save(busy = true)
         try {
             checkIn(context, tokens("id_token", JSONObject().put("provider", "google").put("id_token", idToken).put("nonce", nonce)))
-            lastAttempt = System.currentTimeMillis()
+            lastAttempt.set(System.currentTimeMillis())
         } catch (e: SignedOut) {
             forget("Google sign-in was refused. Try again.")
         } catch (e: Exception) {
@@ -220,7 +220,7 @@ object Account {
         save(busy = true)
         try {
             checkIn(context, tokens("pkce", JSONObject().put("auth_code", code).put("code_verifier", verifier)))
-            lastAttempt = System.currentTimeMillis()
+            lastAttempt.set(System.currentTimeMillis())
         } catch (e: SignedOut) {
             forget("Google sign-in didn't complete. Try again.")
         } catch (e: Exception) {
@@ -229,15 +229,19 @@ object Account {
     }
 
     /** At start and once a day: renew the sign-in and check in. Offline: changes nothing (the 7-day grace). */
-    fun checkIfDue(context: Context) {
-        if (!::file.isInitialized || System.currentTimeMillis() - lastAttempt < CHECK_EVERY) return
+    /** A check-in in the background when the last one is older than [age]: every 15 minutes, and within a minute when
+     *  FastDL comes to the front or a download is added, so an admin's Deactivate or Sign out counts right away. */
+    fun checkIfDue(context: Context, age: Long = CHECK_EVERY) {
+        val now = System.currentTimeMillis()
+        val last = lastAttempt.get()
+        if (!::file.isInitialized || now - last < age || !lastAttempt.compareAndSet(last, now)) return
         Thread { check(context) }.start()
     }
 
     @Synchronized
     private fun check(context: Context) {
         val refresh = s.optString("refresh").ifEmpty { return }
-        lastAttempt = System.currentTimeMillis()
+        lastAttempt.set(System.currentTimeMillis())
         try {
             checkIn(context, tokens("refresh_token", JSONObject().put("refresh_token", refresh)))
         } catch (e: SignedOut) {

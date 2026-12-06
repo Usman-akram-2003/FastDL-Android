@@ -101,6 +101,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             FastDLTheme {
                 val account by Account.state.collectAsState()
+                LaunchedEffect(Unit) { // while FastDL is open: a check-in every 15 minutes (an admin's action shows)
+                    while (true) {
+                        kotlinx.coroutines.delay(60_000)
+                        Account.checkIfDue(applicationContext)
+                    }
+                }
                 if (!account.allowed) {
                     SignInScreen(this) // signed out: nothing else until then
                 } else {
@@ -181,7 +187,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         Ytdl.updateIfDue(applicationContext) // the daily yt-dlp update, also when the app has been running for days
-        Account.checkIfDue(applicationContext) // the sign-in check: at start, then once a day
+        Account.checkIfDue(applicationContext, 60_000) // the sign-in check: when FastDL comes to the front (then every 15 minutes)
         // Every time FastDL comes to the front, a newer version that is waiting is offered ("Later" hides it until then).
         if (updateUi == null) Thread {
             val release = Updates.available(applicationContext)
