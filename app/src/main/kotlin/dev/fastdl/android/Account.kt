@@ -68,7 +68,7 @@ object Account {
     private const val KEY = "sb_publishable_yhLVLNRSnAl92s3sndtJ7g_xIWwH9s2" // public (publishable); never the secret key
     // Tokens, check-in, sign-out and deleting the account go through FastDL's relay (supabase/relay-worker.js in the FastDL
     // repository) when it is set: some networks block supabase.co (seen: a mobile carrier in Pakistan). Empty: straight to URL.
-    private const val RELAY = ""
+    private const val RELAY = "https://fastdl.usmanakrammu.workers.dev"
     // The Google Cloud "Web application" client's ID (public; the one in Supabase's Google provider). Set: Google's own
     // account picker signs in (no browser). Empty: the Chrome tab.
     private const val WEB_CLIENT_ID = ""
