@@ -71,7 +71,7 @@ object Account {
     private const val RELAY = "https://fastdl.usmanakrammu.workers.dev"
     // The Google Cloud "Web application" client's ID (public; the one in Supabase's Google provider). Set: Google's own
     // account picker signs in (no browser). Empty: the Chrome tab.
-    private const val WEB_CLIENT_ID = ""
+    private const val WEB_CLIENT_ID = "486367362053-hdsbeorpcu3hfcnubkv3hrtdvktjdmt2.apps.googleusercontent.com"
     const val CALLBACK = "dev.fastdl.android://auth/callback"
     private const val GRACE = 7 * 86_400_000L
     private const val CHECK_EVERY = 86_400_000L
