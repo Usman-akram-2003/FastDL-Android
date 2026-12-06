@@ -88,3 +88,7 @@ For release builds on your own PC, put the key next to this file and its passwor
 
 GPL-3.0, see [LICENSE](LICENSE). The APK includes [youtubedl-android](https://github.com/JunkFood02/youtubedl-android)
 (GPL-3.0) with Python, yt-dlp, ffmpeg and QuickJS, and [aria2](https://github.com/aria2/aria2) (GPL-2.0 or later).
+
+## Name and logo
+
+The GPL-3.0 license covers the code, not the FastDL name or logo. You are welcome to fork and change the code under its license, but if you publish a modified version, give it a different name and logo, and don't present it as FastDL or as coming from FastDL's developer. Saying it is "based on FastDL" is fine. Builds of a fork also need their own sign-in server: FastDL's accounts and relay are not part of the license.
