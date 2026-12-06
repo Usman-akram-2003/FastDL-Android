@@ -241,6 +241,17 @@ internal fun SettingsScreen(
                         Text("Clear finished", color = if (hasFinished) Pulse.Text else Pulse.Muted)
                     }
                 }
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.foundation.Image(
+                        androidx.compose.ui.res.painterResource(R.drawable.avicenna), contentDescription = null,
+                        modifier = Modifier.size(36.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("Powered by", fontSize = 12.sp, color = Pulse.Muted)
+                        Text("Avicenna Stack", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Pulse.Text)
+                    }
+                }
             }
         }
     }
