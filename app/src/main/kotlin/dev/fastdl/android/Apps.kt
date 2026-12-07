@@ -27,6 +27,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.draw.clip
@@ -55,6 +57,18 @@ internal fun openInFastDL(context: Context, app: SiteApp) =
 @Composable
 internal fun AppsSheet(onDismiss: () -> Unit) {
     val context = LocalContext.current
+    var asking by remember { androidx.compose.runtime.mutableStateOf<SiteApp?>(null) }
+
+    /** App: the real app with FastDL's Download button on its videos (the accessibility switch must be on). */
+    fun openApp(app: SiteApp, pkg: String) {
+        if (!VideoButtonService.enabled(context) || VideoButtonService.stuck(context)) {
+            asking = app
+        } else {
+            VideoButtonService.openWithButton(context, pkg)
+            onDismiss()
+        }
+    }
+
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Pulse.Surface, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
@@ -64,7 +78,7 @@ internal fun AppsSheet(onDismiss: () -> Unit) {
                 Text("Download from apps", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = Pulse.Text)
                 Text(
                     "In FastDL: the site opens here, with a Download button on every video as you swipe (sign in once for reels that need it). " +
-                        "App: the real app opens; to download a video there, tap its Share, then FastDL.",
+                        "App: the real app opens with a Download button above each video's Share button.",
                     fontSize = 13.sp, color = Pulse.Muted,
                 )
             }
@@ -85,18 +99,56 @@ internal fun AppsSheet(onDismiss: () -> Unit) {
                         onClick = { openInFastDL(context, app); onDismiss() }, shape = RoundedCornerShape(12.dp), contentPadding = compact,
                         colors = ButtonDefaults.buttonColors(containerColor = Pulse.Accent, contentColor = Pulse.OnAccent),
                     ) { Text("In FastDL", fontWeight = FontWeight.SemiBold, fontSize = 14.sp) }
-                    // the real app, when installed (downloads from it: its Share → FastDL)
-                    val launch = remember(app) { app.packages.firstNotNullOfOrNull { context.packageManager.getLaunchIntentForPackage(it) } }
-                    if (launch != null) {
+                    // the real app, when installed, with FastDL's Download button on its videos
+                    val pkg = remember(app) { app.packages.firstOrNull { context.packageManager.getLaunchIntentForPackage(it) != null } }
+                    if (pkg != null) {
                         Spacer(Modifier.width(6.dp))
                         androidx.compose.material3.OutlinedButton(
-                            onClick = { runCatching { context.startActivity(launch) }; onDismiss() },
-                            shape = RoundedCornerShape(12.dp), contentPadding = compact,
+                            onClick = { openApp(app, pkg) }, shape = RoundedCornerShape(12.dp), contentPadding = compact,
                         ) { Text("App", color = Pulse.Text, fontSize = 14.sp) }
                     }
                 }
             }
         }
+    }
+
+    asking?.let { app ->
+        val stuck = VideoButtonService.stuck(context)
+        // Android 13+ blocks accessibility for apps installed from an APK until "Allow restricted settings" (App info → ⋮)
+        val restricted = android.os.Build.VERSION.SDK_INT >= 33
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { asking = null },
+            title = { Text(if (stuck) "Restart the download button" else "Turn on the download button") },
+            text = {
+                Text(
+                    if (stuck) {
+                        "Android paused FastDL's download button (this can happen after FastDL updates). On the next screen: " +
+                            "Installed apps → FastDL download button → Off, then On again. Then come back and tap App again."
+                    } else "To put a Download button on videos in ${app.name}, Android needs FastDL's accessibility switch. " +
+                        "FastDL uses it only after you open an app with this App button, until you leave it: then it checks which " +
+                        "app is in front and finds the video's Share button in that app. It sends nothing anywhere.\n\n" +
+                        "On the next screen: Installed apps → FastDL download button → On. Then come back and tap App again." +
+                        if (restricted) "\n\nIf the switch is greyed out: App info → FastDL → ⋮ (top right) → Allow restricted settings, then try again." else "",
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    asking = null
+                    runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                }) { Text("Open settings", color = Pulse.Accent, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    asking = null
+                    if (restricted) runCatching {
+                        context.startActivity(
+                            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                }) { Text(if (restricted) "App info" else "Cancel", color = Pulse.Muted) }
+            },
+        )
     }
 }
 

@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">FastDL</string>
+    <string name="video_button_label">FastDL download button</string>
+    <string name="video_button_description">Puts a FastDL download button on the video you are watching in Instagram, Facebook, YouTube or TikTok, when you opened that app from FastDL\'s Apps button. Only then, and until you leave that app, FastDL checks which app is in front and finds the video\'s Share button in that app; tapping the button presses its Share → Copy link and opens FastDL\'s quality menu. At any other time it looks at nothing. It sends nothing anywhere.</string>
 </resources>

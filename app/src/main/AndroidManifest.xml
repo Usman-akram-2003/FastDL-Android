@@ -105,5 +105,20 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- the Download button inside Instagram, Facebook, YouTube, TikTok (Android accessibility; VideoButton.kt): it acts
+             only after FastDL's Apps → App opened one of them, until that app is left -->
+        <service
+            android:name=".VideoButtonService"
+            android:exported="true"
+            android:label="@string/video_button_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/video_button_service" />
+        </service>
+
     </application>
 </manifest>
