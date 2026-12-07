@@ -1,6 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- the Apps sheet shows these apps' own icons when they are installed (Android 11+ hides other apps otherwise).
+         FastDL only sees whether they are installed: nothing inside them. -->
+    <queries>
+        <package android:name="com.instagram.android" />
+        <package android:name="com.instagram.lite" />
+        <package android:name="com.facebook.katana" />
+        <package android:name="com.facebook.lite" />
+        <package android:name="com.google.android.youtube" />
+        <package android:name="com.zhiliaoapp.musically" />
+        <package android:name="com.ss.android.ugc.trill" />
+    </queries>
+
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- notice when the connection comes back, to continue downloads that failed while it was gone -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

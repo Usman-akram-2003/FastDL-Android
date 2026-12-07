@@ -26,6 +26,9 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -34,13 +37,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** A video site: its mobile website, opened in FastDL's browser. */
-internal data class SiteApp(val name: String, val web: String, val color: Long)
+internal data class SiteApp(val name: String, val web: String, val packages: List<String>, val color: Long)
 
 internal val SITE_APPS = listOf(
-    SiteApp("Instagram", "https://www.instagram.com/reels/", 0xFFD62976),
-    SiteApp("Facebook", "https://m.facebook.com/watch/", 0xFF1877F2),
-    SiteApp("YouTube", "https://m.youtube.com/", 0xFFFF0000),
-    SiteApp("TikTok", "https://www.tiktok.com/", 0xFF161823),
+    SiteApp("Instagram", "https://www.instagram.com/reels/", listOf("com.instagram.android", "com.instagram.lite"), 0xFFD62976),
+    SiteApp("Facebook", "https://m.facebook.com/watch/", listOf("com.facebook.katana", "com.facebook.lite"), 0xFF1877F2),
+    SiteApp("YouTube", "https://m.youtube.com/", listOf("com.google.android.youtube"), 0xFFFF0000),
+    SiteApp("TikTok", "https://www.tiktok.com/", listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"), 0xFF161823),
 )
 
 /** Opens the site inside FastDL: a Download button follows the video on screen as you swipe. */
@@ -80,7 +83,7 @@ internal fun AppsSheet(onDismiss: () -> Unit) {
                     Button(
                         onClick = { openInFastDL(context, app); onDismiss() }, shape = RoundedCornerShape(12.dp), contentPadding = compact,
                         colors = ButtonDefaults.buttonColors(containerColor = Pulse.Accent, contentColor = Pulse.OnAccent),
-                    ) { Text("Open", fontWeight = FontWeight.SemiBold, fontSize = 14.sp) }
+                    ) { Text("In FastDL", fontWeight = FontWeight.SemiBold, fontSize = 14.sp) }
                 }
             }
         }
@@ -89,7 +92,18 @@ internal fun AppsSheet(onDismiss: () -> Unit) {
 
 @Composable
 private fun AppIcon(app: SiteApp) {
-    Box(Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(Color(app.color)), contentAlignment = Alignment.Center) {
-        Text(app.name.take(1), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+    // the real app's icon when it is installed (the manifest's <queries> lets FastDL see only these apps), else its letter
+    val context = LocalContext.current
+    val icon = remember(app) {
+        app.packages.firstNotNullOfOrNull { pkg ->
+            runCatching { context.packageManager.getApplicationIcon(pkg).toBitmap(96, 96).asImageBitmap() }.getOrNull()
+        }
+    }
+    if (icon != null) {
+        androidx.compose.foundation.Image(icon, contentDescription = null, modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)))
+    } else {
+        Box(Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(Color(app.color)), contentAlignment = Alignment.Center) {
+            Text(app.name.take(1), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        }
     }
 }
