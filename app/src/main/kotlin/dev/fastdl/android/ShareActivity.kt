@@ -65,9 +65,10 @@ class ShareActivity : ComponentActivity() {
         val clip = runCatching { getSystemService(android.content.ClipboardManager::class.java)?.primaryClip }.getOrNull()
         val fresh = clip != null && (after == 0L || clip.description.timestamp >= after - 1000)
         val link = if (fresh) LINK.find(clip!!.getItemAt(0)?.coerceToText(this)?.toString().orEmpty())?.value else null
+        VideoButtonService.debugNote(this, "clip: has=${clip != null} at=${clip?.description?.timestamp} tap=$after fresh=$fresh link=${link != null} focus=${hasWindowFocus()}")
         when {
             link != null -> handle(link)
-            System.currentTimeMillis() < deadline && !isFinishing -> window.decorView.postDelayed({ readCopiedLink(after, deadline) }, 250)
+            System.currentTimeMillis() < deadline && !isFinishing -> window.decorView.postDelayed({ readCopiedLink(after, deadline) }, 50) // every 50 ms: the menu opens as soon as the link is there
             else -> {
                 Toast.makeText(this, VideoButtonService.HOW_TO, Toast.LENGTH_LONG).show()
                 finish()

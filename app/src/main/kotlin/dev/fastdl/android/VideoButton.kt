@@ -58,10 +58,44 @@ class VideoButtonService : AccessibilityService() {
             context.packageManager.getLaunchIntentForPackage(pkg)?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         }
 
+        /** The app the user tapped App for while the switch was off: it opens by itself once the switch is on. */
+        @Volatile var waiting: String? = null
+        @Volatile var waitingAt = 0L // only within 10 minutes: not days later, out of the blue
+
+        /**
+         * Android's switch for FastDL's button, as directly as the phone allows: FastDL's own entry (Android 11+ where the
+         * maker allows it), else the accessibility list scrolled to FastDL and highlighted, else the plain list.
+         */
+        fun openSwitch(context: Context) {
+            val me = ComponentName(context, VideoButtonService::class.java).flattenToString()
+            val highlight = android.os.Bundle().apply { putString(":settings:fragment_args_key", me) }
+            val tries = listOf(
+                Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS").putExtra(Intent.EXTRA_COMPONENT_NAME, me),
+                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).putExtra(":settings:fragment_args_key", me)
+                    .putExtra(":settings:show_fragment_args", highlight),
+                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+            )
+            for (intent in tries) {
+                if (runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) return
+            }
+        }
+
         // The app's own buttons, by what they say to accessibility (English): Share in the video's action column, and
         // Copy link in the share panel that opens.
         private val SHARE = Regex("""(?i)^(share|send|send post|share post|share reel|send reel|share this video|share video)\b.*""")
         private val COPY = Regex("""(?i)^copy\s*link$""")
+
+        /** Test builds only: a note in FastDL's log and in files/button-debug.log (some phones, like Vivo, hide app logs).
+         *  Only app names, button IDs, yes/no and times: never screen text or links. */
+        fun debugNote(context: Context, line: String) {
+            if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+            android.util.Log.d("FastDLButton", line)
+            runCatching {
+                val f = java.io.File(context.filesDir, "button-debug.log")
+                if (f.length() > 200_000) f.delete()
+                f.appendText(java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date()) + " " + line + "\n")
+            }
+        }
 
         /** When the button can't get the link itself: the two ways the user can. */
         const val HOW_TO = "Couldn't get this video's link. Tap Share → FastDL, or Share → Copy link and then open FastDL."
@@ -75,6 +109,10 @@ class VideoButtonService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
+        // just switched on for an app the user picked: open it right away, no second trip through FastDL
+        val pkg = waiting
+        waiting = null
+        if (pkg != null && android.os.SystemClock.uptimeMillis() - waitingAt < 10 * 60_000) openWithButton(this, pkg)
         if (session != null) watch()
     }
 
@@ -165,15 +203,13 @@ class VideoButtonService : AccessibilityService() {
     }
 
     /** Debug builds only: logs app names and Android view IDs (the apps' internal button names), never on-screen text. */
-    private fun debug(line: String) {
-        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) android.util.Log.d("FastDLButton", line)
-    }
+    private fun debug(line: String) = debugNote(this, line)
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
     private fun show(share: Rect) {
         val wm = getSystemService(WindowManager::class.java)
-        val size = dp(46)
+        val size = dp(54) // a 46 dp button plus room for its shadow
         // beside Share, never over it: to its right when there is room (feed rows), else to its left (the right-hand
         // column of reels and shorts)
         val screenW = resources.displayMetrics.widthPixels
@@ -192,16 +228,7 @@ class VideoButtonService : AccessibilityService() {
             existing.visibility = View.VISIBLE
             return
         }
-        val view = TextView(this).apply {
-            text = "⬇"
-            setTextColor(0xFFFFFFFF.toInt())
-            textSize = 22f
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFF0A84C6.toInt()) }
-            elevation = dp(6).toFloat()
-            contentDescription = "Download this video with FastDL"
-            setOnClickListener { download() }
-        }
+        val view = DownloadBubble(this).apply { setOnClickListener { if (!busy) download() } }
         val p = WindowManager.LayoutParams(
             size, size, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
@@ -237,10 +264,10 @@ class VideoButtonService : AccessibilityService() {
         } ?: return debug("tap: Share button gone")
         debug("tap: pressing id=${shareNode.viewIdResourceName} clickable=${clickable(shareNode).viewIdResourceName}")
         busy = true
-        hide()
+        (button as? DownloadBubble)?.busy = true // at once: the button spins while FastDL gets the link
         val tappedAt = System.currentTimeMillis()
         if (!press(shareNode)) {
-            busy = false
+            done()
             Toast.makeText(this, HOW_TO, Toast.LENGTH_LONG).show()
             return
         }
@@ -257,24 +284,25 @@ class VideoButtonService : AccessibilityService() {
                     val shown = copy.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id) ||
                         row?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true
                     debug("copy: off screen, scrolled=$shown")
-                    main.postDelayed(this, 250)
+                    main.postDelayed(this, 120) // the row's scroll animation
                     return
                 }
                 when {
                     copy != null -> {
                         val pressed = press(copy)
-                        debug("copy: id=${copy.viewIdResourceName} clickable=${clickable(copy).viewIdResourceName} pressed=$pressed")
-                        main.postDelayed({
-                            busy = false
+                        debug("copy: id=${copy.viewIdResourceName} clickable=${clickable(copy).viewIdResourceName} pressed=$pressed (+${System.currentTimeMillis() - tappedAt} ms)")
+                        // no pause: the share window itself waits for the link (Instagram makes it online first: ~2 s)
+                        main.post {
+                            done()
                             startActivity(
                                 Intent(this@VideoButtonService, ShareActivity::class.java).setAction(ShareActivity.FROM_CLIPBOARD)
                                     .putExtra(ShareActivity.KEY, ShareActivity.key) // only FastDL can start the clipboard read
                                     .putExtra(ShareActivity.COPIED_AFTER, tappedAt)
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION), // a fresh window, never the last one
                             )
-                        }, 150) // the share window then waits for the link (Instagram makes it online first)
+                        }
                     }
-                    ++tries < 20 -> main.postDelayed(this, 150)
+                    ++tries < 60 -> main.postDelayed(this, 50) // the share panel opening: look again every 50 ms (3 s in all)
                     else -> { // no Copy link in that panel (a different layout or language): leave it open, say what to tap
                         rootInActiveWindow?.let { r ->
                             val ids = mutableListOf<String>()
@@ -290,13 +318,19 @@ class VideoButtonService : AccessibilityService() {
                                 false
                             }
                         }
-                        busy = false
+                        done()
                         Toast.makeText(this@VideoButtonService, HOW_TO, Toast.LENGTH_LONG).show()
                     }
                 }
             }
         }
-        main.postDelayed(findCopy, 250)
+        main.postDelayed(findCopy, 40)
+    }
+
+    /** The tap is over (link handed on, or not found): the button stops spinning. */
+    private fun done() {
+        busy = false
+        (button as? DownloadBubble)?.busy = false
     }
 
     /**
@@ -319,5 +353,81 @@ class VideoButtonService : AccessibilityService() {
         var n: AccessibilityNodeInfo? = node
         while (n != null && !n.isClickable) n = n.parent
         return n ?: node
+    }
+}
+
+/**
+ * FastDL's button over a video: a blue gradient circle with a white ring, a soft shadow and a drawn download arrow; it
+ * shrinks a little while pressed, and while FastDL gets the link it shows a spinning ring instead of the arrow.
+ */
+private class DownloadBubble(context: Context) : View(context) {
+    var busy = false
+        set(value) {
+            field = value
+            if (value) spin.start() else spin.cancel()
+            invalidate()
+        }
+
+    private val d = resources.displayMetrics.density
+    private var angle = 0f
+    private val spin = android.animation.ValueAnimator.ofFloat(0f, 360f).apply {
+        duration = 750
+        repeatCount = android.animation.ValueAnimator.INFINITE
+        interpolator = android.view.animation.LinearInterpolator()
+        addUpdateListener { angle = it.animatedValue as Float; invalidate() }
+    }
+    private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        setShadowLayer(4 * d, 0f, 1.5f * d, 0x73000000) // the shadow is drawn in software (setLayerType below)
+    }
+    private val ring = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE; color = 0xF2FFFFFF.toInt(); strokeWidth = 2f * d
+    }
+    private val ink = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE; color = 0xFFFFFFFF.toInt(); strokeWidth = 2.6f * d
+        strokeCap = android.graphics.Paint.Cap.ROUND; strokeJoin = android.graphics.Paint.Join.ROUND
+    }
+    private val arrow = android.graphics.Path()
+    private val arc = android.graphics.RectF()
+
+    init {
+        setLayerType(LAYER_TYPE_SOFTWARE, null)
+        isClickable = true
+        contentDescription = "Download this video with FastDL"
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        val r = radius()
+        fill.shader = android.graphics.LinearGradient(w / 2f - r, h / 2f - r, w / 2f + r, h / 2f + r,
+            0xFF38A8FF.toInt(), 0xFF0B5FD8.toInt(), android.graphics.Shader.TileMode.CLAMP)
+        val cx = w / 2f
+        val cy = h / 2f
+        val s = r * 0.46f
+        arrow.reset()
+        arrow.moveTo(cx, cy - s); arrow.lineTo(cx, cy + s * 0.42f) // stem
+        arrow.moveTo(cx - s * 0.58f, cy - s * 0.12f); arrow.lineTo(cx, cy + s * 0.46f); arrow.lineTo(cx + s * 0.58f, cy - s * 0.12f) // head
+        arrow.moveTo(cx - s * 0.82f, cy + s * 0.92f); arrow.lineTo(cx + s * 0.82f, cy + s * 0.92f) // tray
+        val a = r * 0.46f
+        arc.set(cx - a, cy - a, cx + a, cy + a)
+    }
+
+    private fun radius() = minOf(width, height) / 2f - 4 * d // room for the shadow
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = radius()
+        canvas.drawCircle(cx, cy, r, fill)
+        canvas.drawCircle(cx, cy, r - ring.strokeWidth / 2, ring)
+        if (busy) canvas.drawArc(arc, angle, 270f, false, ink) else canvas.drawPath(arrow, ink)
+    }
+
+    override fun setPressed(pressed: Boolean) {
+        super.setPressed(pressed)
+        animate().scaleX(if (pressed) 0.88f else 1f).scaleY(if (pressed) 0.88f else 1f).setDuration(90).start()
+    }
+
+    override fun onDetachedFromWindow() {
+        spin.cancel()
+        super.onDetachedFromWindow()
     }
 }

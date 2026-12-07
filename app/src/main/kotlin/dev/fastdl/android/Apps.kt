@@ -63,6 +63,8 @@ internal fun AppsSheet(onDismiss: () -> Unit) {
     fun openApp(app: SiteApp, pkg: String) {
         if (!VideoButtonService.enabled(context) || VideoButtonService.stuck(context)) {
             asking = app
+            VideoButtonService.waiting = pkg // opens by itself the moment the switch is turned on
+            VideoButtonService.waitingAt = android.os.SystemClock.uptimeMillis()
         } else {
             VideoButtonService.openWithButton(context, pkg)
             onDismiss()
@@ -122,20 +124,22 @@ internal fun AppsSheet(onDismiss: () -> Unit) {
             text = {
                 Text(
                     if (stuck) {
-                        "Android paused FastDL's download button (this can happen after FastDL updates). On the next screen: " +
-                            "Installed apps → FastDL download button → Off, then On again. Then come back and tap App again."
-                    } else "To put a Download button on videos in ${app.name}, Android needs FastDL's accessibility switch. " +
+                        "Android paused FastDL's download button (this can happen after FastDL updates). On the next screen, " +
+                            "turn \"FastDL download button\" off, then on again. ${app.name} then opens by itself."
+                    } else "To put a Download button on videos in ${app.name}, Android needs one switch for FastDL. " +
                         "FastDL uses it only after you open an app with this App button, until you leave it: then it checks which " +
                         "app is in front and finds the video's Share button in that app. It sends nothing anywhere.\n\n" +
-                        "On the next screen: Installed apps → FastDL download button → On. Then come back and tap App again." +
-                        if (restricted) "\n\nIf the switch is greyed out: App info → FastDL → ⋮ (top right) → Allow restricted settings, then try again." else "",
+                        "On the next screen, turn on \"FastDL download button\" and allow it. If you see a list first, it is " +
+                        "under Downloaded apps, Installed apps or Installed services (the name differs between phones). " +
+                        "${app.name} then opens by itself, with the button." +
+                        if (restricted) "\n\nIf the switch is greyed out: App info → ⋮ (top right) → Allow restricted settings, then tap App again." else "",
                 )
             },
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
                     asking = null
-                    runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                }) { Text("Open settings", color = Pulse.Accent, fontWeight = FontWeight.SemiBold) }
+                    VideoButtonService.openSwitch(context)
+                }) { Text("Turn it on", color = Pulse.Accent, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
                 androidx.compose.material3.TextButton(onClick = {
