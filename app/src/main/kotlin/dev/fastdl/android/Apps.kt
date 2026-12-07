@@ -63,7 +63,8 @@ internal fun AppsSheet(onDismiss: () -> Unit) {
             Column {
                 Text("Download from apps", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = Pulse.Text)
                 Text(
-                    "The site opens here, with a Download button on every video as you swipe (sign in once for reels that need it).",
+                    "In FastDL: the site opens here, with a Download button on every video as you swipe (sign in once for reels that need it). " +
+                        "App: the real app opens; to download a video there, tap its Share, then FastDL.",
                     fontSize = 13.sp, color = Pulse.Muted,
                 )
             }
@@ -84,6 +85,15 @@ internal fun AppsSheet(onDismiss: () -> Unit) {
                         onClick = { openInFastDL(context, app); onDismiss() }, shape = RoundedCornerShape(12.dp), contentPadding = compact,
                         colors = ButtonDefaults.buttonColors(containerColor = Pulse.Accent, contentColor = Pulse.OnAccent),
                     ) { Text("In FastDL", fontWeight = FontWeight.SemiBold, fontSize = 14.sp) }
+                    // the real app, when installed (downloads from it: its Share → FastDL)
+                    val launch = remember(app) { app.packages.firstNotNullOfOrNull { context.packageManager.getLaunchIntentForPackage(it) } }
+                    if (launch != null) {
+                        Spacer(Modifier.width(6.dp))
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = { runCatching { context.startActivity(launch) }; onDismiss() },
+                            shape = RoundedCornerShape(12.dp), contentPadding = compact,
+                        ) { Text("App", color = Pulse.Text, fontSize = 14.sp) }
+                    }
                 }
             }
         }
