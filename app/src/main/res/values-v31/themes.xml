@@ -1,12 +1,11 @@
 <resources>
-    <!-- Android 12 and newer: the launch screen while FastDL opens: its icon on FastDL's dark background, and
-         "Powered by Avicenna Stack" at the bottom. (Android 10 and 11 have no launch screen; Settings → About says it.) -->
+    <!-- Android 12+: keep the system starting window a clean #0B0F14 backdrop with no duplicate icon/branding so
+         FastDL's Compose SplashOverlay blooms seamlessly as one single launch screen (works identically on Android 10–15+). -->
     <style name="Theme.FastDL" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/fastdl_bg</item>
         <item name="android:statusBarColor">@color/fastdl_bg</item>
         <item name="android:navigationBarColor">@color/fastdl_bg</item>
         <item name="android:windowSplashScreenBackground">@color/fastdl_bg</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
-        <item name="android:windowSplashScreenBrandingImage">@drawable/avicenna_branding</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>
     </style>
 </resources>

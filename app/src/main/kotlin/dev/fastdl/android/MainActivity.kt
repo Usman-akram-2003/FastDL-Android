@@ -94,6 +94,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 31) {
+            // Remove Android 12+'s starting window immediately so only our single Compose SplashOverlay is shown.
+            splashScreen.setOnExitAnimationListener { it.remove() }
+        }
         Downloads.init(this)
         // Not again after a rotation, nor when Android reopens FastDL from the recent apps with the intent it first had
         if (savedInstanceState == null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) take(intent)
