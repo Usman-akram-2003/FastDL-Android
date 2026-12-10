@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         setContent {
             FastDLTheme {
+                var showSplash by remember { mutableStateOf(!SplashState.shown) }
                 val account by Account.state.collectAsState()
                 LaunchedEffect(Unit) { // while FastDL is open: a check-in every 15 minutes (an admin's action shows)
                     while (true) {
@@ -107,16 +108,21 @@ class MainActivity : ComponentActivity() {
                         Account.checkIfDue(applicationContext)
                     }
                 }
-                if (!account.allowed) {
-                    SignInScreen(this) // signed out: nothing else until then
-                } else {
-                    Screen(
-                        onAdd = ::route, onCheckUpdates = ::checkUpdates, copied = copiedLink, onCopiedDone = { copiedLink = null },
-                        power = power, onPowerAction = ::fixPower, onPowerDismiss = ::dismissPower, onFindVideo = { videoLink = it },
-                    )
-                    videoLink?.let { QualitySheet(it, onDismiss = { videoLink = null }) }
+                Box(Modifier.fillMaxSize()) {
+                    if (!account.allowed) {
+                        SignInScreen(this@MainActivity) // signed out: nothing else until then
+                    } else {
+                        Screen(
+                            onAdd = ::route, onCheckUpdates = ::checkUpdates, copied = copiedLink, onCopiedDone = { copiedLink = null },
+                            power = power, onPowerAction = ::fixPower, onPowerDismiss = ::dismissPower, onFindVideo = { videoLink = it },
+                        )
+                        videoLink?.let { QualitySheet(it, onDismiss = { videoLink = null }) }
+                    }
+                    updateUi?.let { UpdateDialog(it, Updates.current(this@MainActivity), onLater = { updateUi = null }, onUpdate = ::openUpdate) }
+                    if (showSplash) {
+                        SplashOverlay(onDone = { showSplash = false })
+                    }
                 }
-                updateUi?.let { UpdateDialog(it, Updates.current(this), onLater = { updateUi = null }, onUpdate = ::openUpdate) }
             }
         }
     }
