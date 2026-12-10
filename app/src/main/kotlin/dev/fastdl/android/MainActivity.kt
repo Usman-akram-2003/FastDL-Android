@@ -106,10 +106,12 @@ class MainActivity : ComponentActivity() {
             FastDLTheme {
                 var showSplash by remember { mutableStateOf(!SplashState.shown) }
                 val account by Account.state.collectAsState()
-                LaunchedEffect(Unit) { // while FastDL is open: a check-in every 15 minutes (an admin's action shows)
+                LaunchedEffect(Unit) { // while FastDL is open: check-in every 15m + cloud sync every 5m
+                    Sync.syncIfDue(applicationContext)
                     while (true) {
                         kotlinx.coroutines.delay(60_000)
                         Account.checkIfDue(applicationContext)
+                        Sync.syncIfDue(applicationContext)
                     }
                 }
                 Box(Modifier.fillMaxSize()) {

@@ -81,6 +81,7 @@ object Downloads {
         app = context.applicationContext
         Account.init(app) // new downloads need a signed-in account (add, addVideo)
         Prefs.load(app) // the Settings screen's choices: downloads at once, connections, video quality
+        Sync.init(app) // cloud sync for portable settings + download history
         typicalSpeed = app.getSharedPreferences("ui", Context.MODE_PRIVATE).getLong("speed", 0)
         workers.execute { runCatching { Ytdl.init(app) } } // unpack yt-dlp's Python now, not when the first video is shared
         restore()
@@ -102,6 +103,7 @@ object Downloads {
             save()
         }
         kick()
+        Sync.noteDownloadChanged()
         return true
     }
 
@@ -135,6 +137,7 @@ object Downloads {
             save()
         }
         kick()
+        Sync.noteDownloadChanged()
     }
 
     // ---- how many connections each site accepts (learned; forgotten after a week, sites change) ----
@@ -258,6 +261,7 @@ object Downloads {
         }
         item.d.discard()
         synchronized(this) { save() }
+        Sync.noteDeleted(id)
         refresh()
     }
 
@@ -315,6 +319,7 @@ object Downloads {
                     }
                     refresh()
                     kick()
+                    Sync.noteDownloadChanged()
                 }
             }
         }

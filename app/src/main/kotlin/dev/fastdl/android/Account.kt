@@ -75,6 +75,7 @@ object Account {
     const val CALLBACK = "dev.fastdl.android://auth/callback"
     private const val GRACE = 7 * 86_400_000L
     private const val CHECK_EVERY = 15 * 60_000L // also when FastDL comes to the front and on new downloads (at most once a minute)
+    private const val ACCESS_MARGIN = 120_000L // reuse the 1-hour access token until 2 minutes before expiry
     private const val PENDING = 10 * 60_000L // a sign-in started in the browser must finish within 10 minutes
 
     data class State(val allowed: Boolean = false, val email: String? = null, val status: String? = null, val message: String? = null, val busy: Boolean = false)
@@ -83,6 +84,8 @@ object Account {
     val state = MutableStateFlow(State())
 
     private class SignedOut : Exception()
+
+    private class AccessRejected : Exception()
 
     private lateinit var file: File
     private var s = JSONObject()
@@ -112,6 +115,10 @@ object Account {
         return if (hex) b.joinToString("") { "%02x".format(it) } else Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
     }
 
+    internal fun deviceName(context: Context): String =
+        (Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() }
+            ?: "${Build.MANUFACTURER} ${Build.MODEL}").take(80)
+
     // ---- Supabase ----
     private fun call(path: String, body: JSONObject, token: String? = null): String? {
         val req = Request.Builder().url(RELAY.ifEmpty { URL } + path)
@@ -119,7 +126,9 @@ object Account {
             .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         Downloads.client.newCall(req).execute().use { r ->
             val text = r.body?.string()
-            if (r.code in listOf(400, 401, 403) && (path.startsWith("/auth/") || r.code != 400)) throw SignedOut()
+            if (r.code == 404 && path.startsWith("/rest/v1/rpc/sync_")) return null
+            if (r.code in listOf(401, 403) && !path.startsWith("/auth/")) throw AccessRejected()
+            if (r.code in listOf(400, 401, 403) && path.startsWith("/auth/")) throw SignedOut()
             if (!r.isSuccessful) throw IOException("FastDL's server answered ${r.code}")
             return text
         }
@@ -127,18 +136,52 @@ object Account {
 
     private fun tokens(grant: String, body: JSONObject): String {
         val got = JSONObject(call("/auth/v1/token?grant_type=$grant", body)!!)
+        val access = got.getString("access_token")
+        val expiresIn = got.optLong("expires_in", 3600L).coerceAtLeast(0L)
         s.put("refresh", got.getString("refresh_token")) // a new one every time: always keep the latest
+        s.put("access", access)
+        s.put("access_exp", System.currentTimeMillis() + expiresIn * 1000L)
         val user = got.optJSONObject("user")
         user?.optString("email")?.takeIf { it.isNotEmpty() }?.let { s.put("email", it) }
         save()
-        return got.getString("access_token")
+        return access
+    }
+
+    private fun accessToken(forceRefresh: Boolean = false): Pair<String?, Boolean> {
+        if (!forceRefresh) {
+            val cached = s.optString("access")
+            val exp = s.optLong("access_exp", 0L)
+            if (cached.isNotEmpty() && System.currentTimeMillis() + ACCESS_MARGIN < exp) return cached to false
+        }
+        val refresh = s.optString("refresh").ifEmpty { return null to false }
+        return tokens("refresh_token", JSONObject().put("refresh_token", refresh)) to true
+    }
+
+    /** Authenticated POST to a Supabase RPC via the relay; returns null if offline, signed out, or RPC not deployed. */
+    @Synchronized
+    internal fun callRpc(path: String, body: JSONObject): String? {
+        if (!allowed()) return null
+        return try {
+            val (access, refreshed) = accessToken()
+            if (access == null) return null
+            try {
+                call(path, body, access)
+            } catch (_: AccessRejected) {
+                if (refreshed) throw SignedOut()
+                val (fresh, _) = accessToken(forceRefresh = true)
+                if (fresh == null) null else call(path, body, fresh)
+            }
+        } catch (_: SignedOut) {
+            forget("You were signed out. Sign in again to keep using FastDL.")
+            null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun checkIn(context: Context, access: String) {
-        val name = Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() }
-            ?: "${Build.MANUFACTURER} ${Build.MODEL}"
         val answer = call("/rest/v1/rpc/check_in", JSONObject()
-            .put("p_device_key", s.getString("device")).put("p_device_name", name.take(80))
+            .put("p_device_key", s.getString("device")).put("p_device_name", deviceName(context))
             .put("p_platform", "android").put("p_app_version", Updates.current(context)), access)?.trim('"', ' ', '\n')
         if (answer == "signed_out") throw SignedOut()
         s.put("status", if (answer == "active") "active" else "disabled").put("last_ok", System.currentTimeMillis())
@@ -147,7 +190,7 @@ object Account {
     }
 
     private fun forget(message: String?) {
-        for (k in listOf("refresh", "email", "last_ok", "verifier", "pending_at")) s.remove(k)
+        for (k in listOf("refresh", "access", "access_exp", "email", "last_ok", "verifier", "pending_at")) s.remove(k)
         if (s.optString("status") != "disabled") s.remove("status")
         s.put("message", message.orEmpty())
         save()
@@ -184,6 +227,7 @@ object Account {
         try {
             checkIn(context, tokens("id_token", JSONObject().put("provider", "google").put("id_token", idToken).put("nonce", nonce)))
             lastAttempt.set(System.currentTimeMillis())
+            Sync.syncAsync(context)
         } catch (e: SignedOut) {
             forget("Google sign-in was refused. Try again.")
         } catch (e: Exception) {
@@ -221,6 +265,7 @@ object Account {
         try {
             checkIn(context, tokens("pkce", JSONObject().put("auth_code", code).put("code_verifier", verifier)))
             lastAttempt.set(System.currentTimeMillis())
+            Sync.syncAsync(context)
         } catch (e: SignedOut) {
             forget("Google sign-in didn't complete. Try again.")
         } catch (e: Exception) {
@@ -240,10 +285,18 @@ object Account {
 
     @Synchronized
     private fun check(context: Context) {
-        val refresh = s.optString("refresh").ifEmpty { return }
+        if (s.optString("refresh").isEmpty()) return
         lastAttempt.set(System.currentTimeMillis())
         try {
-            checkIn(context, tokens("refresh_token", JSONObject().put("refresh_token", refresh)))
+            val (access, refreshed) = accessToken()
+            if (access == null) return
+            try {
+                checkIn(context, access)
+            } catch (_: AccessRejected) {
+                if (refreshed) throw SignedOut()
+                val (fresh, _) = accessToken(forceRefresh = true)
+                if (fresh != null) checkIn(context, fresh)
+            }
         } catch (e: SignedOut) {
             forget("You were signed out. Sign in again to keep using FastDL.")
         } catch (e: Exception) {
@@ -251,12 +304,12 @@ object Account {
         }
     }
 
-    /** Settings → Sign out: ends the sign-in on the server too (best effort). Background thread. */
+    /** Settings → Sign out: ends only this device's sign-in on the server (scope=local). Background thread. */
     @Synchronized
     fun signOut() {
         runCatching {
-            val access = tokens("refresh_token", JSONObject().put("refresh_token", s.optString("refresh")))
-            call("/auth/v1/logout", JSONObject(), access)
+            val (access, _) = accessToken()
+            if (access != null) call("/auth/v1/logout?scope=local", JSONObject(), access)
         }
         forget(null)
     }

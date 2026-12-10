@@ -153,9 +153,10 @@ internal object Look {
         }.getOrDefault(ThemeChoice.AUTO)
     }
 
-    fun choose(context: Context, c: ThemeChoice) {
+    fun choose(context: Context, c: ThemeChoice, notifySync: Boolean = true) {
         choice = c
         context.getSharedPreferences("ui", Context.MODE_PRIVATE).edit().putString("theme", c.name).apply()
+        if (notifySync) Sync.noteSettingsChanged()
     }
 }
 
@@ -435,7 +436,7 @@ internal fun Screen(
     if (adding) AddLinkSheet(onDismiss = { adding = false }, onAdd = onAdd)
     if (apps) AppsSheet(onDismiss = { apps = false })
     if (settings) {
-        SettingsScreen(power, onPowerAction, onCheckUpdates, hasFinished = finished.isNotEmpty(), onClose = { settings = false })
+        SettingsScreen(power, onPowerAction, onCheckUpdates, hasFinished = finished.isNotEmpty(), onAddFromCloud = { onAdd(it) }, onClose = { settings = false })
     }
 }
 

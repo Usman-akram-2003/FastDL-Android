@@ -72,6 +72,8 @@ internal object Prefs {
     var grow by mutableStateOf(true)
     /** The quality the video menu picks first: "best", "1080", "720", "480" or "audio". */
     var quality by mutableStateOf("1080")
+    /** Sync portable settings and download history across devices signed in with the same Google account. */
+    var syncEnabled by mutableStateOf(true)
 
     private var loaded = false
 
@@ -83,12 +85,14 @@ internal object Prefs {
         connections = p.getInt("connections", 8).coerceIn(1, 16)
         grow = p.getBoolean("grow", true)
         quality = p.getString("quality", "1080") ?: "1080"
+        syncEnabled = p.getBoolean("syncEnabled", true)
     }
 
-    fun save(context: Context) {
+    fun save(context: Context, notifySync: Boolean = true) {
         context.getSharedPreferences("ui", Context.MODE_PRIVATE).edit()
             .putInt("maxActive", maxActive).putInt("connections", connections).putBoolean("grow", grow)
-            .putString("quality", quality).apply()
+            .putString("quality", quality).putBoolean("syncEnabled", syncEnabled).apply()
+        if (notifySync) Sync.noteSettingsChanged()
     }
 
     /** yt-dlp's format choice for the preferred quality (links added several at once skip the menu). */
@@ -111,7 +115,8 @@ private val BackIcon = ImageVector.Builder("Back", 24.dp, 24.dp, 24f, 24f).apply
 
 @Composable
 internal fun SettingsScreen(
-    power: PowerState, onPowerAction: () -> Unit, onCheckUpdates: () -> Unit, hasFinished: Boolean, onClose: () -> Unit,
+    power: PowerState, onPowerAction: () -> Unit, onCheckUpdates: () -> Unit, hasFinished: Boolean,
+    onAddFromCloud: (String) -> Unit, onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     BackHandler(onBack = onClose)
@@ -185,18 +190,62 @@ internal fun SettingsScreen(
                 }
             }
 
-            Section("Account") {
+            Section("Account & Cloud Sync") {
                 val account by Account.state.collectAsState()
+                val sync by Sync.state.collectAsState()
                 var asking by remember { mutableStateOf(false) }
+                var askingClear by remember { mutableStateOf(false) }
+                var showCloud by remember { mutableStateOf(false) }
                 var problem by remember { mutableStateOf<String?>(null) }
                 Info("Signed in with Google", account.email ?: "—")
+                Divider()
+                Toggle(
+                    "Cloud Sync",
+                    "Sync theme, settings, and download history across your Windows PC and Android devices. Cookies and files stay on this phone.",
+                    Prefs.syncEnabled,
+                ) {
+                    Prefs.syncEnabled = it
+                    changed()
+                    if (it) Sync.syncAsync(context)
+                }
+                val syncDetail = when {
+                    sync.syncing -> "Syncing..."
+                    sync.lastError.isNotEmpty() -> sync.lastError
+                    sync.lastOkMs > 0L -> "${sync.history.size} items in cloud history"
+                    else -> "Not synced yet"
+                }
+                Info("Sync status", syncDetail, alert = sync.lastError.isNotEmpty())
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { Sync.syncAsync(context) }, enabled = Prefs.syncEnabled && !sync.syncing, shape = RoundedCornerShape(12.dp)) {
+                        Text(if (sync.syncing) "Syncing..." else "Sync now", color = Pulse.Text)
+                    }
+                    OutlinedButton(onClick = { showCloud = true }, shape = RoundedCornerShape(12.dp)) {
+                        Text("Cloud history (${sync.history.size})", color = Pulse.Text)
+                    }
+                }
                 problem?.let { Info("Couldn't delete the account", it, alert = true) }
                 Row(Modifier.padding(start = 4.dp)) {
+                    TextButton(onClick = { askingClear = true }) {
+                        Text("Clear cloud history", color = Pulse.Muted, fontWeight = FontWeight.Medium)
+                    }
                     TextButton(onClick = { Thread { Account.signOut() }.start() }) {
                         Text("Sign out", color = Pulse.Accent, fontWeight = FontWeight.SemiBold)
                     }
-                    TextButton(onClick = { asking = true }) { Text("Delete my account", color = Pulse.Error, fontWeight = FontWeight.SemiBold) }
+                    TextButton(onClick = { asking = true }) { Text("Delete account", color = Pulse.Error, fontWeight = FontWeight.SemiBold) }
                 }
+                if (showCloud) CloudHistorySheet(onDownload = { url -> showCloud = false; onClose(); onAddFromCloud(url) }, onDismiss = { showCloud = false })
+                if (askingClear) AlertDialog(
+                    onDismissRequest = { askingClear = false },
+                    title = { Text("Clear cloud history?") },
+                    text = { Text("Removes your synced download history from the cloud. Local files on this phone stay untouched.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            askingClear = false
+                            Sync.clearCloudHistoryAsync(context)
+                        }) { Text("Clear", color = Pulse.Error, fontWeight = FontWeight.SemiBold) }
+                    },
+                    dismissButton = { TextButton(onClick = { askingClear = false }) { Text("Cancel", color = Pulse.Muted) } },
+                )
                 if (asking) AlertDialog(
                     onDismissRequest = { asking = false },
                     title = { Text("Delete your FastDL account?") },
