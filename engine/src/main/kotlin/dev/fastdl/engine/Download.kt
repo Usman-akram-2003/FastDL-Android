@@ -312,10 +312,10 @@ class Download(
             if (curMed > peakMedian) peakMedian = curMed
         }
         if (left() < 4 * MIN_SPLIT) {
-            // Tail stall rescue: if a lone remaining connection crawls below 32 KB/s on an otherwise fast line, reconnect it
-            if (speeds.isNotEmpty() && peakMedian >= 150_000) {
+            // Tail stall rescue: in the last 4 MB, rescue only a genuinely stalled (< 8 KB/s) connection on a fast line (>= 500 KB/s)
+            if (speeds.isNotEmpty() && peakMedian >= 500_000) {
                 val (slowest, c) = speeds.minBy { it.first }
-                if (slowest < 32_000 && c.restarts < 3) {
+                if (slowest < 8_000 && c.restarts < 3) {
                     c.restart = true
                     c.restarts++
                     c.since = 0
