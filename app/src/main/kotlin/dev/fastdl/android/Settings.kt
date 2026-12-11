@@ -212,7 +212,40 @@ internal fun SettingsScreen(
                 var askingClear by remember { mutableStateOf(false) }
                 var showCloud by remember { mutableStateOf(false) }
                 var problem by remember { mutableStateOf<String?>(null) }
-                Info("Signed in with Google", account.email ?: "—")
+                val isPro = account.plan == "pro"
+                val proGold = Color(if (Pulse.light) 0xFF9A630A else 0xFFD29922)
+                val proBg = Color(if (Pulse.light) 0x1FB07410 else 0x26D29922)
+                val proBorder = Color(if (Pulse.light) 0x57B07410 else 0x61D29922)
+                val planDetail = if (isPro) {
+                    account.planUntil?.take(10)?.let { "Plan: Pro (until $it) · All features unlocked" }
+                        ?: "Plan: Pro (no expiry) · All features unlocked"
+                } else {
+                    "Plan: Free · All features enabled"
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text("Signed in with Google", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Pulse.Text)
+                        Text(account.email ?: "—", fontSize = 13.sp, color = Pulse.Muted)
+                        Spacer(Modifier.height(3.dp))
+                        Text(planDetail, fontSize = 12.sp, color = if (isPro) proGold else Pulse.Muted)
+                    }
+                    Box(
+                        Modifier.clip(RoundedCornerShape(99.dp))
+                            .background(if (isPro) proBg else Pulse.Surface2)
+                            .border(1.dp, if (isPro) proBorder else Pulse.Line, RoundedCornerShape(99.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            if (isPro) "★ Pro" else "Free",
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                            color = if (isPro) proGold else Pulse.Soft,
+                        )
+                    }
+                }
                 Divider()
                 Toggle(
                     "Cloud Sync",

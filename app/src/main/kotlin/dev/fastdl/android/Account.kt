@@ -78,7 +78,15 @@ object Account {
     private const val ACCESS_MARGIN = 120_000L // reuse the 1-hour access token until 2 minutes before expiry
     private const val PENDING = 10 * 60_000L // a sign-in started in the browser must finish within 10 minutes
 
-    data class State(val allowed: Boolean = false, val email: String? = null, val status: String? = null, val message: String? = null, val busy: Boolean = false)
+    data class State(
+        val allowed: Boolean = false,
+        val email: String? = null,
+        val status: String? = null,
+        val message: String? = null,
+        val busy: Boolean = false,
+        val plan: String = "free",
+        val planUntil: String? = null,
+    )
 
     /** What the screens show; updated after every change. */
     val state = MutableStateFlow(State())
@@ -104,10 +112,24 @@ object Account {
     fun allowed(): Boolean = ::file.isInitialized && s.optString("refresh").isNotEmpty() && s.optString("status") == "active" &&
         System.currentTimeMillis() - s.optLong("last_ok") < GRACE
 
+    private fun effectivePlan(): Pair<String, String?> {
+        val raw = s.optString("plan", "free")
+        val until = s.optString("plan_until").ifEmpty { null }
+        if (raw != "pro") return "free" to null
+        if (until != null) {
+            val expired = runCatching {
+                java.time.Instant.parse(until).toEpochMilli() <= System.currentTimeMillis()
+            }.getOrDefault(false)
+            if (expired) return "free" to null
+        }
+        return "pro" to until
+    }
+
     private fun save(busy: Boolean = false) {
         file.writeText(s.toString())
+        val (plan, until) = effectivePlan()
         state.value = State(allowed(), s.optString("email").ifEmpty { null }, s.optString("status").ifEmpty { null },
-            s.optString("message").ifEmpty { null }, busy)
+            s.optString("message").ifEmpty { null }, busy, plan, until)
     }
 
     private fun random(bytes: Int, hex: Boolean = false): String {
@@ -129,7 +151,7 @@ object Account {
             .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         Downloads.client.newCall(req).execute().use { r ->
             val text = r.body?.string()
-            if (r.code == 404 && (path.startsWith("/rest/v1/rpc/sync_") || path.startsWith("/rest/v1/rpc/remote_"))) return null
+            if (r.code == 404 && (path.startsWith("/rest/v1/rpc/sync_") || path.startsWith("/rest/v1/rpc/remote_") || path == "/rest/v1/rpc/get_my_plan")) return null
             if (r.code in listOf(401, 403) && !path.startsWith("/auth/")) throw AccessRejected()
             if (r.code in listOf(400, 401, 403) && path.startsWith("/auth/")) throw SignedOut()
             if (!r.isSuccessful) throw IOException("FastDL's server answered ${r.code}")
@@ -189,11 +211,23 @@ object Account {
         if (answer == "signed_out") throw SignedOut()
         s.put("status", if (answer == "active") "active" else "disabled").put("last_ok", System.currentTimeMillis())
         s.put("message", if (answer == "active") "" else "This account was deactivated. Contact FastDL's developer.")
+        if (answer == "active") {
+            runCatching {
+                val raw = call("/rest/v1/rpc/get_my_plan", JSONObject(), access) ?: return@runCatching
+                val obj = JSONObject(raw)
+                val p = obj.optString("plan")
+                if (p == "free" || p == "pro") {
+                    s.put("plan", p)
+                    val until = if (p == "pro" && !obj.isNull("plan_until")) obj.optString("plan_until").ifEmpty { null } else null
+                    if (until != null) s.put("plan_until", until) else s.remove("plan_until")
+                }
+            }
+        }
         save()
     }
 
     private fun forget(message: String?) {
-        for (k in listOf("refresh", "access", "access_exp", "email", "last_ok", "verifier", "pending_at")) s.remove(k)
+        for (k in listOf("refresh", "access", "access_exp", "email", "last_ok", "verifier", "pending_at", "plan", "plan_until")) s.remove(k)
         if (s.optString("status") != "disabled") s.remove("status")
         s.put("message", message.orEmpty())
         save()
