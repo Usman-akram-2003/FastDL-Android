@@ -86,6 +86,9 @@ class ShareActivity : ComponentActivity() {
                 if (Downloads.add(link)) Toast.makeText(this, "Torrent added to FastDL", Toast.LENGTH_SHORT).show()
                 finish()
             }
+            isPlaylistUrl(link) -> setContent {
+                FastDLTheme { PlaylistSheet(link, onDismiss = { finish() }) }
+            }
             isVideoSite(link) -> showQualities(link)
             // another site: a file starts downloading; a web page gets the quality sheet (yt-dlp looks for its video)
             else -> Downloads.checkLink(

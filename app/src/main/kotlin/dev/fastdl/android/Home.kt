@@ -375,6 +375,7 @@ internal fun Screen(
     var settings by remember { mutableStateOf(false) }
     var apps by remember { mutableStateOf(false) } // the Apps sheet: Instagram, Facebook, YouTube, TikTok
     var devices by remember { mutableStateOf(false) }
+    var convertRow by remember { mutableStateOf<DownloadRow?>(null) }
     val remote by Remote.state.collectAsState()
     val hasOnlineRemote = remember(remote.devices) { remote.devices.any { !it.isSelf && it.online } }
     var category by remember { mutableStateOf<Category?>(null) }
@@ -436,13 +437,14 @@ internal fun Screen(
             if (finished.isNotEmpty()) {
                 full("doneTitle") { SectionTitle("Finished") }
                 full("chips") { CategoryChips(finished, chosen) { category = it } }
-                items(finished.filter { chosen == null || kindOf(it.name).category == chosen }, key = { it.id }) { FinishedTile(it) }
+                items(finished.filter { chosen == null || kindOf(it.name).category == chosen }, key = { it.id }) { FinishedTile(it, onConvert = { convertRow = it }) }
             }
         }
     }
     if (adding) AddLinkSheet(onDismiss = { adding = false }, onAdd = onAdd)
     if (apps) AppsSheet(onDismiss = { apps = false })
     if (devices) MyDevicesScreen(onClose = { devices = false })
+    convertRow?.let { ConvertTrimSheet(it, onDismiss = { convertRow = null }) }
     if (settings) {
         SettingsScreen(power, onPowerAction, onCheckUpdates, hasFinished = finished.isNotEmpty(), onAddFromCloud = { onAdd(it) }, onClose = { settings = false })
     }
@@ -724,8 +726,9 @@ private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun FinishedTile(row: DownloadRow) {
+private fun FinishedTile(row: DownloadRow, onConvert: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val kind = kindOf(row.name)
     var menu by remember { mutableStateOf(false) }
     Column {
@@ -749,6 +752,25 @@ private fun FinishedTile(row: DownloadRow) {
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     if (row.uri != null) {
                         DropdownMenuItem(text = { Text("Open") }, onClick = { menu = false; open(context, row) })
+                        if (isMediaName(row.name)) {
+                            DropdownMenuItem(text = { Text("Convert / Trim") }, onClick = { menu = false; onConvert() })
+                        }
+                        if (isZipName(row.name)) {
+                            DropdownMenuItem(text = { Text("Extract archive") }, onClick = {
+                                menu = false
+                                Toast.makeText(context, "Extracting ${row.name}…", Toast.LENGTH_SHORT).show()
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) {
+                                        runCatching { ArchiveExtractor.extractZipUri(context.applicationContext, row.uri, row.name) }
+                                    }
+                                    res.onSuccess { n ->
+                                        Toast.makeText(context, "Extracted $n files to Downloads/FastDL", Toast.LENGTH_LONG).show()
+                                    }.onFailure { e ->
+                                        Toast.makeText(context, e.message ?: "Extraction failed", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            })
+                        }
                         DropdownMenuItem(text = { Text("Share") }, onClick = { menu = false; share(context, row) })
                     }
                     DropdownMenuItem(text = { Text("Remove from list") }, onClick = { menu = false; Downloads.remove(row.id) })

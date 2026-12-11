@@ -340,7 +340,18 @@ object Downloads {
         val file = item.d.snapshot().file ?: return
         item.publishing = true
         try {
-            item.saved = publishToDownloads(app, file)
+            val saved = publishToDownloads(app, file)
+            item.saved = saved
+            if (Prefs.autoExtract && isZipName(file.name)) {
+                runCatching {
+                    val n = saved.uri?.let { ArchiveExtractor.extractZipUri(app, it, file.name) } ?: 0
+                    if (n > 0) {
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            android.widget.Toast.makeText(app, "Extracted $n files from ${file.name}", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }.onFailure { android.util.Log.w("FastDL", "auto-extract failed: ${it.message}") }
+            }
             if (item.d is VideoJob) file.parentFile?.delete() // the video's own working folder, empty by now
         } catch (e: Exception) {
             item.saved = Saved(file.path, null, mimeOf(file.name)) // stays in the app's own folder; still reachable over USB

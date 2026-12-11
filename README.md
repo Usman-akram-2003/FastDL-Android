@@ -18,6 +18,9 @@ and Dark/Light/Auto themes.
 - **Light, Dark or Auto** (follows the phone), in Settings.
 - **Settings** (⋮ → Settings): theme; downloads at once (1-5); connections per file (4, 8, 16) and adding more while it
   helps; the video quality the menu picks first; battery status; version, yt-dlp version, Check for updates.
+- **Playlist & Channel Batch Downloader**: paste or share a YouTube playlist/channel link to pick quality once (`Best`, `1080p`, `720p`, `480p`, `Audio M4A`), toggle `01 - Title` numbering, and queue selected videos in one tap.
+- **Built-in Media Converter & Trimmer (`ffmpeg`)**: tap `⋮ → Convert / Trim` on any finished video or audio file to **Extract MP3**, **Audio M4A**, **Convert MP4**, or **Trim (`Start → End`)** straight into `Downloads/FastDL` without modifying the original.
+- **Auto-Extract `.zip` Archives**: optional toggle in Settings (plus manual `⋮ → Extract archive` on finished `.zip` tiles) with Zip-Slip path protection.
 - **Cross-device Remote Control & Send to PC (`My Devices`)**: tap the Devices icon in the top bar to view live
   downloads running on your Windows PCs (progress, speed, ETA) and remotely **Pause**, **Resume**, **Pause All**, or
   **Cancel** them. Send any file, video, or magnet link straight to your PC from **My Devices**, **Add link**

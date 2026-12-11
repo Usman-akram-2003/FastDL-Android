@@ -79,6 +79,8 @@ internal object Prefs {
     var quality by mutableStateOf("1080")
     /** Sync portable settings and download history across devices signed in with the same Google account. */
     var syncEnabled by mutableStateOf(true)
+    /** Automatically unzip finished .zip archives into a subfolder under Downloads/FastDL. */
+    var autoExtract by mutableStateOf(false)
 
     private var loaded = false
 
@@ -91,12 +93,14 @@ internal object Prefs {
         grow = p.getBoolean("grow", true)
         quality = p.getString("quality", "1080") ?: "1080"
         syncEnabled = p.getBoolean("syncEnabled", true)
+        autoExtract = p.getBoolean("autoExtract", false)
     }
 
     fun save(context: Context, notifySync: Boolean = true) {
         context.getSharedPreferences("ui", Context.MODE_PRIVATE).edit()
             .putInt("maxActive", maxActive).putInt("connections", connections).putBoolean("grow", grow)
-            .putString("quality", quality).putBoolean("syncEnabled", syncEnabled).apply()
+            .putString("quality", quality).putBoolean("syncEnabled", syncEnabled)
+            .putBoolean("autoExtract", autoExtract).apply()
         if (notifySync) Sync.noteSettingsChanged()
     }
 
@@ -157,6 +161,12 @@ internal fun SettingsScreen(
                     changed()
                 }
                 Divider()
+                Divider()
+                Toggle(
+                    "Auto-extract .zip archives",
+                    "Unzip finished .zip files into a subfolder under Downloads/FastDL (Zip-Slip safe).",
+                    Prefs.autoExtract,
+                ) { Prefs.autoExtract = it; changed() }
                 Info("Saved to", "Downloads/FastDL (torrents keep their folders)")
             }
 

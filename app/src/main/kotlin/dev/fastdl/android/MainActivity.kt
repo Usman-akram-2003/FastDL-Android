@@ -91,6 +91,8 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     /** A video page waiting for the user to pick a quality. */
     private var videoLink by mutableStateOf<String?>(null)
+    /** A playlist/channel URL waiting for batch video selection. */
+    private var playlistLink by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -133,6 +135,7 @@ class MainActivity : ComponentActivity() {
                             power = power, onPowerAction = ::fixPower, onPowerDismiss = ::dismissPower, onFindVideo = { videoLink = it },
                         )
                         videoLink?.let { QualitySheet(it, onDismiss = { videoLink = null }) }
+                        playlistLink?.let { PlaylistSheet(it, onDismiss = { playlistLink = null }) }
                     }
                     updateUi?.let { UpdateDialog(it, Updates.current(this@MainActivity), onLater = { updateUi = null }, onUpdate = ::openUpdate) }
                     if (showSplash) {
@@ -254,6 +257,7 @@ class MainActivity : ComponentActivity() {
         val link = url.trim()
         if (!Regex("""(?i)^(https?://|magnet:\?)\S+$""").matches(link)) return false
         if (isTorrent(link)) return Downloads.add(link) // magnet or .torrent: aria2c
+        if (isPlaylistUrl(link)) { playlistLink = link; return true }
         if (isVideoSite(link)) videoLink = link else Downloads.checkLink(link, onFile = {}, onPage = { videoLink = link })
         return true
     }
