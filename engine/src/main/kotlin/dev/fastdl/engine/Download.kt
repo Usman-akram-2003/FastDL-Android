@@ -200,8 +200,8 @@ class Download(
         client.newCall(request(p.finalUrl, headers)).execute().use { r ->
             if (!r.isSuccessful) throw HttpException(r.code)
             val src = r.body!!.byteStream()
-            part.outputStream().use { out ->
-                val buf = ByteArray(64 * 1024)
+            part.outputStream().buffered(512 * 1024).use { out ->
+                val buf = ByteArray(256 * 1024)
                 while (!stop.get()) {
                     val n = src.read(buf)
                     if (n < 0) break
@@ -233,6 +233,7 @@ class Download(
     @Volatile private var lastError: Throwable? = null
     private var sampled = 0L
     private var restarted = 0L
+    private var peakMedian = 0.0
 
     private fun multi(p: ProbeResult, size: Long, part: File, meta: File) {
         segs = loadSegs(meta, part, size, p.validator) ?: freshSegs(size, part)
@@ -305,7 +306,27 @@ class Download(
             }
             if (c.v >= 0 && now - c.since >= 4000 * x) speeds += c.v to c
         }
-        if (speeds.size < 3 || now - began < 8000 * x || now - restarted < 5000 * x || left() < 4 * MIN_SPLIT) return
+        if (now - began < 8000 * x || now - restarted < 5000 * x) return
+        if (speeds.isNotEmpty()) {
+            val curMed = speeds.map { it.first }.sorted()[speeds.size / 2]
+            if (curMed > peakMedian) peakMedian = curMed
+        }
+        if (left() < 4 * MIN_SPLIT) {
+            // Tail stall rescue: if a lone remaining connection crawls below 32 KB/s on an otherwise fast line, reconnect it
+            if (speeds.isNotEmpty() && peakMedian >= 150_000) {
+                val (slowest, c) = speeds.minBy { it.first }
+                if (slowest < 32_000 && c.restarts < 3) {
+                    c.restart = true
+                    c.restarts++
+                    c.since = 0
+                    c.v = -1.0
+                    restarted = now
+                    reconnects++
+                }
+            }
+            return
+        }
+        if (speeds.size < 3) return
         val median = speeds.map { it.first }.sorted()[speeds.size / 2]
         val (slowest, c) = speeds.minBy { it.first }
         if (median >= 150_000 && slowest < median / 4 && c.restarts < 3) {
@@ -435,17 +456,16 @@ class Download(
                         throw IOException("server returned a different range than asked for")
                     }
                     val src = r.body!!.byteStream()
-                    val buf = ByteArray(64 * 1024)
-                    c.receiving = true
-                    receivingNow.incrementAndGet()
-                    while (!stop.get() && seg.start <= minOf(seg.end, end)) {
-                        if (c.restart) {
-                            c.restart = false
-                            throw Reconnect()
-                        }
-                        val n = src.read(buf)
-                        if (n < 0) throw IOException("connection closed early")
-                        // seg.end can shrink while we read: another connection took the back half
+                    // Coalesce received bytes in a 512 KB per-worker slab and commit every 512 KB or 200 ms.
+                    // seg.start advances only when bytes are written, so resume state never outruns disk.
+                    val slab = ByteArray(512 * 1024)
+                    var buffered = 0
+                    var flushedAt = System.nanoTime()
+                    var readChunk = 64 * 1024
+                    fun flushSlab() {
+                        if (buffered <= 0) return
+                        val n = buffered
+                        buffered = 0
                         val (pos, take) = synchronized(lock) {
                             val at = seg.start
                             val take = maxOf(0L, minOf(n.toLong(), minOf(seg.end, end) - at + 1)).toInt()
@@ -453,13 +473,42 @@ class Download(
                             at to take
                         }
                         if (take > 0) {
-                            val bb = ByteBuffer.wrap(buf, 0, take)
+                            val bb = ByteBuffer.wrap(slab, 0, take)
                             var at = pos
                             while (bb.hasRemaining()) at += ch.write(bb, at)
                             doneBytes.addAndGet(take.toLong())
                             c.got += take
                             lastData.set(System.currentTimeMillis())
                         }
+                    }
+                    c.receiving = true
+                    receivingNow.incrementAndGet()
+                    try {
+                        while (!stop.get() && seg.start + buffered <= minOf(seg.end, end)) {
+                            if (c.restart) {
+                                c.restart = false
+                                throw Reconnect()
+                            }
+                            val room = minOf(readChunk, slab.size - buffered)
+                            val n = src.read(slab, buffered, room)
+                            if (n < 0) throw IOException("connection closed early")
+                            if (n == 0) continue
+                            buffered += n
+                            val nowNs = System.nanoTime()
+                            val elapsedMs = (nowNs - flushedAt) / 1_000_000L
+                            if (buffered >= slab.size || elapsedMs >= 200L) {
+                                val rate = buffered * 1000.0 / maxOf(elapsedMs, 1L)
+                                readChunk = when {
+                                    rate >= 2_500_000 -> 256 * 1024
+                                    rate >= 800_000 -> 128 * 1024
+                                    else -> 64 * 1024
+                                }
+                                flushSlab()
+                                flushedAt = nowNs
+                            }
+                        }
+                    } finally {
+                        flushSlab()
                     }
                 }
                 fails = 0
