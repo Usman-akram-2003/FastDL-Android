@@ -119,6 +119,9 @@ object Account {
         (Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() }
             ?: "${Build.MANUFACTURER} ${Build.MODEL}").take(80)
 
+    @Synchronized
+    internal fun deviceKey(): String = s.optString("device")
+
     // ---- Supabase ----
     private fun call(path: String, body: JSONObject, token: String? = null): String? {
         val req = Request.Builder().url(RELAY.ifEmpty { URL } + path)
@@ -126,7 +129,7 @@ object Account {
             .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         Downloads.client.newCall(req).execute().use { r ->
             val text = r.body?.string()
-            if (r.code == 404 && path.startsWith("/rest/v1/rpc/sync_")) return null
+            if (r.code == 404 && (path.startsWith("/rest/v1/rpc/sync_") || path.startsWith("/rest/v1/rpc/remote_"))) return null
             if (r.code in listOf(401, 403) && !path.startsWith("/auth/")) throw AccessRejected()
             if (r.code in listOf(400, 401, 403) && path.startsWith("/auth/")) throw SignedOut()
             if (!r.isSuccessful) throw IOException("FastDL's server answered ${r.code}")

@@ -108,10 +108,20 @@ class MainActivity : ComponentActivity() {
                 val account by Account.state.collectAsState()
                 LaunchedEffect(Unit) { // while FastDL is open: check-in every 15m + cloud sync every 5m
                     Sync.syncIfDue(applicationContext)
+                    withContext(Dispatchers.IO) { Remote.refreshOverview(applicationContext) }
                     while (true) {
                         kotlinx.coroutines.delay(60_000)
                         Account.checkIfDue(applicationContext)
                         Sync.syncIfDue(applicationContext)
+                    }
+                }
+                LaunchedEffect(account.allowed) { // adaptive remote heartbeat: 5s when active/hot, 20s when idle
+                    if (!account.allowed) return@LaunchedEffect
+                    kotlinx.coroutines.delay(2_000)
+                    while (true) {
+                        withContext(Dispatchers.IO) { Remote.heartbeat(applicationContext) }
+                        val busy = Downloads.activeCount > 0 || System.currentTimeMillis() < Remote.hotUntil
+                        kotlinx.coroutines.delay(if (busy) 5_000L else 20_000L)
                     }
                 }
                 Box(Modifier.fillMaxSize()) {

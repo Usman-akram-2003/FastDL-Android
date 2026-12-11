@@ -3,6 +3,7 @@ package dev.fastdl.android
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -44,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,7 +61,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.graphics.Color
 
 // ---- the settings themselves (kept in the "ui" preferences) ----
 
@@ -397,11 +402,28 @@ private fun describe(link: String): Pair<String, String> = when {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AddLinkSheet(onDismiss: () -> Unit, onAdd: (String) -> Boolean) {
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val remote by Remote.state.collectAsState()
+    val otherDevices = remember(remote.devices) { remote.devices.filter { !it.isSelf } }
     var text by remember { mutableStateOf("") }
+    var sendRemote by remember { mutableStateOf(false) }
+    var targetKey by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(Unit) {
+        runCatching { focus.requestFocus() }
+        withContext(Dispatchers.IO) { Remote.refreshOverview(context.applicationContext) }
+    }
+    LaunchedEffect(otherDevices) {
+        if (targetKey.isEmpty() || otherDevices.none { it.deviceKey == targetKey }) {
+            targetKey = otherDevices.firstOrNull { it.online }?.deviceKey ?: otherDevices.firstOrNull()?.deviceKey ?: ""
+        }
+    }
+    val chosenDevice = otherDevices.firstOrNull { it.deviceKey == targetKey } ?: otherDevices.firstOrNull()
     val links = LINKS.findAll(text).map { it.value.trimEnd(',', ')', '"', '\'') }.distinct().toList()
+    val cobalt = Color(if (Pulse.light) 0xFF1C64D8 else 0xFF2F81F7)
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Pulse.Surface, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         // scrolls, and stays above the keyboard: several links and the Download button can be reached while typing
@@ -426,6 +448,57 @@ internal fun AddLinkSheet(onDismiss: () -> Unit, onAdd: (String) -> Boolean) {
                     Text("Paste", color = Pulse.Text)
                 }
                 if (text.isNotEmpty()) TextButton(onClick = { text = "" }) { Text("Clear", color = Pulse.Muted) }
+            }
+
+            if (otherDevices.isNotEmpty()) {
+                Text("DOWNLOAD DESTINATION", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Pulse.Muted)
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Pulse.Surface2).border(1.dp, Pulse.Line, RoundedCornerShape(12.dp)).padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        Modifier.weight(1f).height(36.dp).clip(RoundedCornerShape(9.dp))
+                            .background(if (!sendRemote) cobalt else Color.Transparent)
+                            .clickable { sendRemote = false },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("This phone", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (!sendRemote) Color.White else Pulse.Muted)
+                    }
+                    Box(
+                        Modifier.weight(1f).height(36.dp).clip(RoundedCornerShape(9.dp))
+                            .background(if (sendRemote) cobalt else Color.Transparent)
+                            .clickable { sendRemote = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("Send to PC", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (sendRemote) Color.White else Pulse.Muted)
+                    }
+                }
+                if (sendRemote) {
+                    for (dev in otherDevices.take(3)) {
+                        val picked = chosenDevice?.deviceKey == dev.deviceKey
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .background(if (picked) Pulse.Selected else Pulse.Surface2)
+                                .border(1.dp, if (picked) Pulse.Accent else Pulse.Line, RoundedCornerShape(12.dp))
+                                .clickable { targetKey = dev.deviceKey }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (dev.online) Pulse.Good else Pulse.Muted.copy(alpha = 0.5f)))
+                                    Text(dev.name, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Pulse.Text)
+                                }
+                                Text(
+                                    if (dev.online) "${if (dev.platform == "android") "Android" else "Windows"} · Online now" + if (dev.totalSpeed > 0) " · ${human(dev.totalSpeed)}/s" else ""
+                                    else "${if (dev.platform == "android") "Android" else "Windows"} · Offline (queues until awake)",
+                                    fontSize = 11.5.sp, color = Pulse.Muted,
+                                )
+                            }
+                            Text(if (picked) "Selected ✓" else "Select", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (picked) Pulse.Accent else Pulse.Muted)
+                        }
+                    }
+                }
             }
 
             if (text.isNotBlank() && links.isEmpty()) {
@@ -459,23 +532,50 @@ internal fun AddLinkSheet(onDismiss: () -> Unit, onAdd: (String) -> Boolean) {
 
             Button(
                 onClick = {
-                    if (links.size == 1) {
-                        onAdd(links[0]) // one video: its quality menu opens
-                    } else {
-                        for (link in links) {
-                            // several: videos skip the menu and take the quality chosen in Settings
-                            if (isVideoSite(link) && !isTorrent(link)) Downloads.addVideo(link, "", Prefs.videoFormat()) else onAdd(link)
+                    if (sendRemote && chosenDevice != null) {
+                        sending = true
+                        scope.launch {
+                            var okCount = 0
+                            var lastMsg = ""
+                            withContext(Dispatchers.IO) {
+                                for (link in links) {
+                                    Remote.sendCommand(context.applicationContext, chosenDevice.deviceKey, "add", url = link)
+                                        .onSuccess { okCount++; lastMsg = it }
+                                        .onFailure { lastMsg = it.message ?: "Failed to send" }
+                                }
+                            }
+                            sending = false
+                            val msg = if (okCount > 1) "Sent $okCount links to ${chosenDevice.name}" else lastMsg
+                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                            if (okCount > 0) onDismiss()
                         }
+                    } else {
+                        if (links.size == 1) {
+                            onAdd(links[0]) // one video: its quality menu opens
+                        } else {
+                            for (link in links) {
+                                // several: videos skip the menu and take the quality chosen in Settings
+                                if (isVideoSite(link) && !isTorrent(link)) Downloads.addVideo(link, "", Prefs.videoFormat()) else onAdd(link)
+                            }
+                        }
+                        onDismiss()
                     }
-                    onDismiss()
                 },
-                enabled = links.isNotEmpty(),
+                enabled = links.isNotEmpty() && !sending && (!sendRemote || chosenDevice != null),
                 modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(18.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Pulse.Accent, contentColor = Pulse.OnAccent),
+                colors = ButtonDefaults.buttonColors(containerColor = if (sendRemote) cobalt else Pulse.Accent, contentColor = if (sendRemote) Color.White else Pulse.OnAccent),
             ) {
-                Icon(DownloadIcon, null, modifier = Modifier.size(20.dp))
+                Icon(if (sendRemote) SendIcon else DownloadIcon, null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
-                Text(if (links.size > 1) "Download ${links.size} links" else "Download", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    when {
+                        sending -> "Sending…"
+                        sendRemote && chosenDevice != null -> if (links.size > 1) "Send ${links.size} links to ${chosenDevice.name}" else "Send to ${chosenDevice.name}"
+                        links.size > 1 -> "Download ${links.size} links"
+                        else -> "Download"
+                    },
+                    fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                )
             }
         }
     }

@@ -1,10 +1,11 @@
 # FastDL for Android
 
-The Android companion to [FastDL for Windows](https://github.com/Usman-akram-2003/FastDL) (its own repository). Version 0.5:
-files, videos and torrents over many connections, pause and resume, Share → FastDL, a built-in browser that spots
-videos, light and dark themes.
+The Android companion to [FastDL for Windows](https://github.com/Usman-akram-2003/FastDL) (its own repository):
+files, videos and torrents over many connections, pause and resume, Share → FastDL, in-app download buttons for
+social video apps, a built-in browser that spots videos, Cloud Sync, cross-device **Send to PC** & live remote control,
+and Dark/Light/Auto themes.
 
-## What works in 0.5
+## What works
 
 - **Fast file downloads**: several connections per file; a connection that finishes takes half of the biggest piece
   left (the Windows engine's approach). Connections are kept alive between pieces. One failing connection doesn't
@@ -17,8 +18,20 @@ videos, light and dark themes.
 - **Light, Dark or Auto** (follows the phone), in Settings.
 - **Settings** (⋮ → Settings): theme; downloads at once (1-5); connections per file (4, 8, 16) and adding more while it
   helps; the video quality the menu picks first; battery status; version, yt-dlp version, Check for updates.
-- **Add link**: a sheet that recognises each pasted link (video, torrent, file or page) before anything starts, and
-  takes several at once, one per line (videos among them get the quality chosen in Settings).
+- **Cross-device Remote Control & Send to PC (`My Devices`)**: tap the Devices icon in the top bar to view live
+  downloads running on your Windows PCs (progress, speed, ETA) and remotely **Pause**, **Resume**, **Pause All**, or
+  **Cancel** them. Send any file, video, or magnet link straight to your PC from **My Devices**, **Add link**
+  (`This phone` / `Send to PC`), or **Share → FastDL** — links start immediately if your PC is online, or stay queued
+  until it wakes up.
+- **Cloud Sync (`Settings → Account & Cloud Sync`)**: syncs portable settings (theme, connections, active slots,
+  preferred video quality) and your latest 500 downloads across your Android phones and Windows PCs signed in with the
+  same Google account. Local file paths, browser cookies, and credentials are never uploaded.
+- **Download button in video apps** (*Apps* icon): optional accessibility button that floats beside Share on videos
+  and reels in Instagram, Facebook, YouTube and TikTok (only when opened via FastDL's Apps sheet) for 1-tap quality
+  selection and downloads.
+- **Add link**: a sheet that recognises each pasted link (video, torrent, file or page) before anything starts, lets
+  you pick **This phone** or **Send to PC**, and takes several links at once, one per line (videos among them get the
+  quality chosen in Settings).
 - **Videos** from YouTube and other video sites: a quality menu (sizes included), video + audio fetched over 8
   connections each and joined by ffmpeg; audio only for songs. yt-dlp runs on the phone
   ([youtubedl-android](https://github.com/JunkFood02/youtubedl-android): Python, ffmpeg, QuickJS for YouTube).
@@ -41,7 +54,7 @@ videos, light and dark themes.
 
 ## Not yet
 
-1. Speed limits, scheduler, checksums, categories, download history across restarts.
+1. Speed limits, scheduler, checksums, custom categories.
 
 Google Play doesn't allow apps that download YouTube videos, so releases will go to GitHub (and F-Droid), like Seal
 and NewPipe.

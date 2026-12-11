@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -107,7 +108,10 @@ import androidx.compose.ui.unit.sp
 import dev.fastdl.engine.Status
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material3.OutlinedButton
 import okhttp3.Request
 import java.io.File
 
@@ -370,6 +374,9 @@ internal fun Screen(
     var adding by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
     var apps by remember { mutableStateOf(false) } // the Apps sheet: Instagram, Facebook, YouTube, TikTok
+    var devices by remember { mutableStateOf(false) }
+    val remote by Remote.state.collectAsState()
+    val hasOnlineRemote = remember(remote.devices) { remote.devices.any { !it.isSelf && it.online } }
     var category by remember { mutableStateOf<Category?>(null) }
     val active = rows.filter { it.status != Status.DONE }
     val finished = rows.filter { it.status == Status.DONE }
@@ -400,7 +407,7 @@ internal fun Screen(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            full("top") { TopBar(hasFinished = finished.isNotEmpty(), onCheckUpdates = onCheckUpdates, onSettings = { settings = true }, onApps = { apps = true }) }
+            full("top") { TopBar(hasFinished = finished.isNotEmpty(), hasOnlineRemote = hasOnlineRemote, onCheckUpdates = onCheckUpdates, onSettings = { settings = true }, onApps = { apps = true }, onDevices = { devices = true }) }
             if (downloading.isNotEmpty()) full("speed") { SpeedPanel(speed, downloading, history) }
             when {
                 // Once FastDL is exempt from Android's battery limits, Battery saver doesn't hold its downloads back
@@ -435,19 +442,28 @@ internal fun Screen(
     }
     if (adding) AddLinkSheet(onDismiss = { adding = false }, onAdd = onAdd)
     if (apps) AppsSheet(onDismiss = { apps = false })
+    if (devices) MyDevicesScreen(onClose = { devices = false })
     if (settings) {
         SettingsScreen(power, onPowerAction, onCheckUpdates, hasFinished = finished.isNotEmpty(), onAddFromCloud = { onAdd(it) }, onClose = { settings = false })
     }
 }
 
 @Composable
-private fun TopBar(hasFinished: Boolean, onCheckUpdates: () -> Unit, onSettings: () -> Unit, onApps: () -> Unit) {
+private fun TopBar(hasFinished: Boolean, hasOnlineRemote: Boolean, onCheckUpdates: () -> Unit, onSettings: () -> Unit, onApps: () -> Unit, onDevices: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(top = 10.dp, start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Image(painterResource(R.drawable.logo), contentDescription = null, modifier = Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)))
         Spacer(Modifier.width(10.dp))
         Text("FastDL", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = Pulse.Text, modifier = Modifier.weight(1f))
         val context = LocalContext.current
+        Box {
+            IconButton(onClick = onDevices) {
+                Icon(DevicesIcon, contentDescription = "My Devices: send links and control PC downloads", tint = Pulse.Soft)
+            }
+            if (hasOnlineRemote) {
+                Box(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 9.dp).size(8.dp).clip(CircleShape).background(Pulse.Good))
+            }
+        }
         IconButton(onClick = onApps) { Icon(AppsIcon, contentDescription = "Apps: download from Instagram, Facebook, YouTube, TikTok", tint = Pulse.Soft) }
         IconButton(onClick = { context.startActivity(Intent(context, BrowserActivity::class.java)) }) {
             Icon(GlobeIcon, contentDescription = "Browser: find videos on any site", tint = Pulse.Soft)
@@ -783,6 +799,7 @@ internal fun QualitySheet(url: String, onDismiss: () -> Unit) {
     var ready by remember(url) { mutableStateOf(false) }
     LaunchedEffect(url) {
         withContext(Dispatchers.IO) {
+            Remote.refreshOverviewAsync(context.applicationContext)
             try {
                 menu = Ytdl.qualities(context.applicationContext, url)
             } catch (e: Exception) {
@@ -886,9 +903,14 @@ internal fun QualitySheet(url: String, onDismiss: () -> Unit) {
             }
         }
         if (found != null && choice != null) {
+            val scope = rememberCoroutineScope()
+            val remote by Remote.state.collectAsState()
+            val targetPc = remember(remote.devices) {
+                remote.devices.firstOrNull { !it.isSelf && it.online } ?: remote.devices.firstOrNull { !it.isSelf }
+            }
             Button(
                 onClick = { Downloads.addVideo(url, found.title, choice, found.infoJson, found.thumbnail); onDismiss() },
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp).fillMaxWidth().height(56.dp),
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = if (targetPc != null) 8.dp else 20.dp).fillMaxWidth().height(56.dp),
                 shape = RoundedCornerShape(18.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Pulse.Accent, contentColor = Pulse.OnAccent),
             ) {
@@ -896,6 +918,23 @@ internal fun QualitySheet(url: String, onDismiss: () -> Unit) {
                 Spacer(Modifier.width(10.dp))
                 val what = if (choice in audios) "audio" else tileLabel(choice)
                 Text("Download $what" + (choice.size?.let { " · ${human(it)}" } ?: ""), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+            if (targetPc != null) {
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) { Remote.sendCommand(context.applicationContext, targetPc.deviceKey, "add", url = url) }
+                            res.onSuccess { Toast.makeText(context, it, Toast.LENGTH_SHORT).show(); onDismiss() }
+                                .onFailure { Toast.makeText(context, it.message ?: "Failed to send", Toast.LENGTH_LONG).show() }
+                        }
+                    },
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp).fillMaxWidth().height(46.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(SendIcon, null, tint = Pulse.Accent, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Send to ${targetPc.name}", color = Pulse.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
