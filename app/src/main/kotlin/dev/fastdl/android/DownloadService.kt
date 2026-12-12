@@ -36,6 +36,10 @@ class DownloadService : Service() {
     private var wake: PowerManager.WakeLock? = null
     private var wifiLocks: List<android.net.wifi.WifiManager.WifiLock> = emptyList()
     private var idleTicks = 0
+    private var lastNotifSig: String? = null
+    private val openIntent: PendingIntent by lazy {
+        PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -62,7 +66,11 @@ class DownloadService : Service() {
                     if (++idleTicks >= 2) stopSelf() // twice in a row: the next one in the queue didn't start meanwhile
                 } else {
                     idleTicks = 0
-                    getSystemService(NotificationManager::class.java).notify(ID, notification(Downloads.rows.value))
+                    val (sig, notif) = buildNotification(Downloads.rows.value)
+                    if (sig != lastNotifSig) {
+                        lastNotifSig = sig
+                        getSystemService(NotificationManager::class.java).notify(ID, notif)
+                    }
                 }
             }
         }
@@ -93,29 +101,34 @@ class DownloadService : Service() {
     }
 
     private fun notification(rows: List<DownloadRow>): Notification {
+        val (sig, notif) = buildNotification(rows)
+        lastNotifSig = sig
+        return notif
+    }
+
+    private fun buildNotification(rows: List<DownloadRow>): Pair<String, Notification> {
         val active = rows.filter { it.status == Status.DOWNLOADING }
         val total = active.sumOf { it.size ?: 0L }
         val done = active.filter { it.size != null }.sumOf { it.done } // the same downloads as total: a size-less stream would push it past 100 %
         val percent = if (total > 0) (done * 100 / total).toInt() else 0
         val speed = active.sumOf { it.speed }
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
-        )
-        return Notification.Builder(this, CHANNEL)
+        val title = if (active.size == 1) active[0].name else "${active.size} downloads"
+        val text = when {
+            active.isEmpty() -> "Starting..."
+            total > 0 && speed > 0 -> "$percent%  ·  ${human(speed)}/s  ·  ${human(maxOf(0, total - done))} left"
+            total > 0 -> "$percent%  ·  waiting for the server"
+            else -> "${human(active.sumOf { it.done })}  ·  ${human(speed)}/s"
+        }
+        val singleId = if (active.size == 1) active[0].id else ""
+        val sig = "$title|$text|$percent|${total == 0L}|${active.size}|$singleId"
+        val notif = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(if (active.size == 1) active[0].name else "${active.size} downloads")
-            .setContentText(
-                when {
-                    active.isEmpty() -> "Starting..."
-                    total > 0 && speed > 0 -> "$percent%  ·  ${human(speed)}/s  ·  ${human(maxOf(0, total - done))} left"
-                    total > 0 -> "$percent%  ·  waiting for the server"
-                    else -> "${human(active.sumOf { it.done })}  ·  ${human(speed)}/s"
-                },
-            )
+            .setContentTitle(title)
+            .setContentText(text)
             .setProgress(100, percent, total == 0L)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setContentIntent(open)
+            .setContentIntent(openIntent)
             .apply {
                 if (active.isNotEmpty()) {
                     addAction(Notification.Action.Builder(null, if (active.size == 1) "Pause" else "Pause all", action(ACTION_PAUSE)).build())
@@ -125,5 +138,6 @@ class DownloadService : Service() {
                 }
             }
             .build()
+        return sig to notif
     }
 }

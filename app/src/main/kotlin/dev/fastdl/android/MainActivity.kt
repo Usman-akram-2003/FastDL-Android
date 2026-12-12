@@ -93,6 +93,8 @@ class MainActivity : ComponentActivity() {
     private var videoLink by mutableStateOf<String?>(null)
     /** A playlist/channel URL waiting for batch video selection. */
     private var playlistLink by mutableStateOf<String?>(null)
+    /** True while MainActivity is started (in the foreground); stops idle background network polling. */
+    private var isForeground by mutableStateOf(true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -108,22 +110,29 @@ class MainActivity : ComponentActivity() {
             FastDLTheme {
                 var showSplash by remember { mutableStateOf(!SplashState.shown) }
                 val account by Account.state.collectAsState()
-                LaunchedEffect(Unit) { // while FastDL is open: check-in every 15m + cloud sync every 5m
+                LaunchedEffect(isForeground) { // while FastDL is in foreground: check-in every 15m + cloud sync every 5m
+                    if (!isForeground) return@LaunchedEffect
                     Sync.syncIfDue(applicationContext)
                     withContext(Dispatchers.IO) { Remote.refreshOverview(applicationContext) }
-                    while (true) {
+                    while (isForeground) {
                         kotlinx.coroutines.delay(60_000)
+                        if (!isForeground) break
                         Account.checkIfDue(applicationContext)
                         Sync.syncIfDue(applicationContext)
                     }
                 }
-                LaunchedEffect(account.allowed) { // adaptive remote heartbeat: 5s when active/hot, 20s when idle
+                LaunchedEffect(account.allowed, isForeground) { // adaptive remote heartbeat: pauses when idle in background
                     if (!account.allowed) return@LaunchedEffect
-                    kotlinx.coroutines.delay(2_000)
-                    while (true) {
+                    if (isForeground) kotlinx.coroutines.delay(2_000)
+                    while (isForeground || Downloads.activeCount > 0) {
                         withContext(Dispatchers.IO) { Remote.heartbeat(applicationContext) }
                         val busy = Downloads.activeCount > 0 || System.currentTimeMillis() < Remote.hotUntil
-                        kotlinx.coroutines.delay(if (busy) 5_000L else 20_000L)
+                        val delayMs = when {
+                            !isForeground && Downloads.activeCount > 0 -> 10_000L
+                            busy -> 5_000L
+                            else -> 20_000L
+                        }
+                        kotlinx.coroutines.delay(delayMs)
                     }
                 }
                 Box(Modifier.fillMaxSize()) {
@@ -211,6 +220,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        isForeground = true
         Ytdl.updateIfDue(applicationContext) // the daily yt-dlp update, also when the app has been running for days
         Account.checkIfDue(applicationContext, 60_000) // the sign-in check: when FastDL comes to the front (then every 15 minutes)
         // Every time FastDL comes to the front, a newer version that is waiting is offered ("Later" hides it until then).
@@ -218,6 +228,11 @@ class MainActivity : ComponentActivity() {
             val release = Updates.available(applicationContext)
             if (release != null) runOnUiThread { if (updateUi == null) updateUi = UpdateUi(release) }
         }.start()
+    }
+
+    override fun onStop() {
+        isForeground = false
+        super.onStop()
     }
 
     /** The menu's "Check for updates": asks GitHub now and always answers, also when there is nothing new. */

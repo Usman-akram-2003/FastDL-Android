@@ -70,10 +70,19 @@ object Downloads {
 
     private val items = LinkedHashMap<String, Item>() // guarded by this
     private val running = HashSet<String>()           // guarded by this
+    @Volatile private var dirty = true
     private val _rows = MutableStateFlow<List<DownloadRow>>(emptyList())
     val rows: StateFlow<List<DownloadRow>> = _rows
 
     val activeCount: Int get() = synchronized(this) { running.size }
+
+    private fun scheduleTick() {
+        val delayMs = if (activeCount > 0 || dirty) 500L else 2000L
+        ticker.schedule({
+            runCatching { refresh(force = false) }
+            scheduleTick()
+        }, delayMs, TimeUnit.MILLISECONDS)
+    }
 
     @Synchronized
     fun init(context: Context) {
@@ -83,10 +92,12 @@ object Downloads {
         Prefs.load(app) // the Settings screen's choices: downloads at once, connections, video quality
         Sync.init(app) // cloud sync for portable settings + download history
         typicalSpeed = app.getSharedPreferences("ui", Context.MODE_PRIVATE).getLong("speed", 0)
-        workers.execute { runCatching { Ytdl.init(app) } } // unpack yt-dlp's Python now, not when the first video is shared
+        // Defer yt-dlp Python unpack past first-frame render so cold startup stays snappy (on-demand init still works immediately)
+        ticker.schedule({ workers.execute { runCatching { Ytdl.init(app) } } }, 2500, TimeUnit.MILLISECONDS)
         restore()
         watchNetwork()
-        ticker.scheduleWithFixedDelay({ refresh() }, 0, 500, TimeUnit.MILLISECONDS)
+        refresh(force = true)
+        scheduleTick()
     }
 
     private val dir: File get() = File(app.getExternalFilesDir(null) ?: app.filesDir, "downloads")
@@ -100,9 +111,11 @@ object Downloads {
         synchronized(this) {
             val id = UUID.randomUUID().toString().take(8)
             items[id] = Item(if (isTorrent(clean)) TorrentJob(id, clean, dir, app) else fileDownload(id, clean, headers)).also { it.headers = headers }
+            dirty = true
             save()
         }
         kick()
+        refresh(force = true)
         Sync.noteDownloadChanged()
         return true
     }
@@ -134,9 +147,11 @@ object Downloads {
         synchronized(this) {
             val id = UUID.randomUUID().toString().take(8)
             items[id] = Item(VideoJob(id, url, title, quality, dir, infoJson, thumbnail))
+            dirty = true
             save()
         }
         kick()
+        refresh(force = true)
         Sync.noteDownloadChanged()
     }
 
@@ -237,6 +252,7 @@ object Downloads {
 
     fun pause(id: String) {
         synchronized(this) { items[id] }?.d?.pause()
+        dirty = true
     }
 
     fun resume(id: String) {
@@ -246,8 +262,10 @@ object Downloads {
             synchronized(this) {
                 item.held = null
                 queuedAgain.add(id)
+                dirty = true
             }
             kick()
+            refresh(force = true)
         }
     }
 
@@ -362,11 +380,15 @@ object Downloads {
 
     private var progressLogged = 0L
 
-    private fun refresh() {
+    private fun refresh(force: Boolean = true) {
+        if (!force && !dirty && activeCount == 0) return
         val now = System.currentTimeMillis()
+        var anyActive = false
         val rows = synchronized(this) {
+            dirty = false
             items.values.map { item ->
                 val s = item.d.snapshot()
+                if (s.status == Status.DOWNLOADING || item.publishing) anyActive = true
                 if (s.status == Status.DOWNLOADING && item.lastTime > 0 && now > item.lastTime) {
                     val instant = (s.done - item.lastDone) * 1000 / (now - item.lastTime)
                     item.speed = (item.speed * 3 + maxOf(0, instant)) / 4 // smoothed
@@ -385,6 +407,7 @@ object Downloads {
                 )
             }
         }
+        if (anyActive) dirty = true
         _rows.value = rows.reversed() // newest first
         if (now - progressLogged >= 10_000) { // a line every 10 s in logcat: speed and stalls can be checked afterwards
             progressLogged = now

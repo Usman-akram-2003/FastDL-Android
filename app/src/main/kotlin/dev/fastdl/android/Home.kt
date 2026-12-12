@@ -379,16 +379,19 @@ internal fun Screen(
     val remote by Remote.state.collectAsState()
     val hasOnlineRemote = remember(remote.devices) { remote.devices.any { !it.isSelf && it.online } }
     var category by remember { mutableStateOf<Category?>(null) }
-    val active = rows.filter { it.status != Status.DONE }
-    val finished = rows.filter { it.status == Status.DONE }
-    val downloading = rows.filter { it.status == Status.DOWNLOADING }
-    val speed = downloading.sumOf { it.speed }
+    val active = remember(rows) { rows.filter { it.status != Status.DONE } }
+    val finished = remember(rows) { rows.filter { it.status == Status.DONE } }
+    val downloading = remember(active) { active.filter { it.status == Status.DOWNLOADING } }
+    val speed = remember(downloading) { downloading.sumOf { it.speed } }
     val history = remember { mutableStateListOf<Long>() }
     LaunchedEffect(rows) {
         if (downloading.isEmpty()) history.clear() else history.add(speed)
         if (history.size > 60) history.removeAt(0)
     }
-    val chosen = category?.takeIf { c -> finished.any { kindOf(it.name).category == c } }
+    val chosen = remember(category, finished) { category?.takeIf { c -> finished.any { kindOf(it.name).category == c } } }
+    val visibleFinished = remember(finished, chosen) {
+        if (chosen == null) finished else finished.filter { kindOf(it.name).category == chosen }
+    }
 
     Scaffold(
         containerColor = Pulse.Bg,
@@ -437,7 +440,7 @@ internal fun Screen(
             if (finished.isNotEmpty()) {
                 full("doneTitle") { SectionTitle("Finished") }
                 full("chips") { CategoryChips(finished, chosen) { category = it } }
-                items(finished.filter { chosen == null || kindOf(it.name).category == chosen }, key = { it.id }) { FinishedTile(it, onConvert = { convertRow = it }) }
+                items(visibleFinished, key = { it.id }) { FinishedTile(it, onConvert = { convertRow = it }) }
             }
         }
     }
