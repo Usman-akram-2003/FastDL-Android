@@ -283,6 +283,10 @@ object Ytdl {
     }
 
     private val prepared = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.Future<File?>>()
+    private val preparedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val menuCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, VideoMenu>>()
+    private val inflightMenus = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<VideoMenu>>()
+    private const val MENU_CACHE_TTL_MS = 5 * 60_000L
     private val background = java.util.concurrent.Executors.newCachedThreadPool()
 
     /**
@@ -290,6 +294,14 @@ object Ytdl {
      * download uses. Started as soon as the menu is shown, so it runs while the user is choosing.
      */
     private fun prepare(context: Context, url: String) {
+        val prev = prepared[url]
+        val at = preparedAt[url] ?: 0L
+        if (prev != null && System.currentTimeMillis() - at < 10 * 60_000L) {
+            if (!prev.isDone) return
+            val f = runCatching { prev.get() }.getOrNull()
+            if (f != null && f.isFile && f.length() > 0) return
+        }
+        preparedAt[url] = System.currentTimeMillis()
         prepared[url] = background.submit<File?> { fullLookup(context, url) }
     }
 
@@ -334,6 +346,42 @@ object Ytdl {
     @Volatile var appContext: Context? = null; private set
 
     fun qualities(context: Context, url: String): VideoMenu {
+        val now = System.currentTimeMillis()
+        menuCache[url]?.let { (ts, cached) ->
+            if (now - ts < MENU_CACHE_TTL_MS) {
+                if (isYouTube(url)) prepare(context, url)
+                return cached
+            }
+            menuCache.remove(url)
+        }
+        val fresh = java.util.concurrent.CompletableFuture<VideoMenu>()
+        val existing = inflightMenus.putIfAbsent(url, fresh)
+        if (existing != null) {
+            return try {
+                existing.get()
+            } catch (e: java.util.concurrent.ExecutionException) {
+                throw (e.cause as? Exception) ?: e
+            }
+        }
+        try {
+            val menu = computeQualities(context, url)
+            if (menuCache.size >= 32) {
+                val cutoff = System.currentTimeMillis() - MENU_CACHE_TTL_MS
+                menuCache.entries.removeIf { it.value.first < cutoff }
+                if (menuCache.size >= 32) menuCache.clear()
+            }
+            menuCache[url] = System.currentTimeMillis() to menu
+            fresh.complete(menu)
+            return menu
+        } catch (e: Throwable) {
+            fresh.completeExceptionally(e)
+            throw e
+        } finally {
+            inflightMenus.remove(url, fresh)
+        }
+    }
+
+    private fun computeQualities(context: Context, url: String): VideoMenu {
         init(context)
         awaitFirstUpdate(context)
         val youtube = isYouTube(url)
