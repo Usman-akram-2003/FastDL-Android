@@ -308,6 +308,217 @@ internal fun SettingsScreen(
                 )
             }
 
+            Section("Security") {
+                val scope = rememberCoroutineScope()
+                val clipboard = LocalClipboardManager.current
+                val activity = context as? android.app.Activity
+                var sec by remember { mutableStateOf(Account.SecurityStatus()) }
+                var secBusy by remember { mutableStateOf(false) }
+                var secMsg by remember { mutableStateOf<String?>(null) }
+                var enrollData by remember { mutableStateOf<Account.MfaEnrollment?>(null) }
+                var enrollCode by remember { mutableStateOf("") }
+                var disableDialog by remember { mutableStateOf(false) }
+                var disableCode by remember { mutableStateOf("") }
+                var dialogErr by remember { mutableStateOf<String?>(null) }
+                val okGreen = Color(if (Pulse.light) 0xFF1A7F37 else 0xFF3FB950)
+                val okBg = Color(if (Pulse.light) 0x1A1A7F37 else 0x243FB950)
+                val okBorder = Color(if (Pulse.light) 0x471A7F37 else 0x593FB950)
+
+                LaunchedEffect(Unit) {
+                    sec = withContext(Dispatchers.IO) { Account.securityStatus() }
+                }
+
+                // 2FA (TOTP)
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text("Two-Factor Auth (2FA)", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Pulse.Text)
+                        Text(
+                            if (sec.mfaEnabled) "Authenticator app (TOTP) required on new sign-ins." else "Add a 6-digit authenticator code for extra account security.",
+                            fontSize = 13.sp, color = Pulse.Muted,
+                        )
+                    }
+                    Box(
+                        Modifier.clip(RoundedCornerShape(99.dp))
+                            .background(if (sec.mfaEnabled) okBg else Pulse.Surface2)
+                            .border(1.dp, if (sec.mfaEnabled) okBorder else Pulse.Line, RoundedCornerShape(99.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            if (sec.mfaEnabled) "Protected" else "Off",
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                            color = if (sec.mfaEnabled) okGreen else Pulse.Muted,
+                        )
+                    }
+                }
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!sec.mfaEnabled) {
+                        Button(
+                            onClick = {
+                                secBusy = true; secMsg = null; dialogErr = null
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) { Account.startMfaEnroll() }
+                                    secBusy = false
+                                    res.onSuccess { enrollData = it; enrollCode = "" }
+                                        .onFailure { secMsg = it.message ?: "Couldn't start 2FA setup." }
+                                }
+                            },
+                            enabled = !secBusy, shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Pulse.Accent, contentColor = Pulse.OnAccent),
+                        ) { Text("Enable 2FA", fontWeight = FontWeight.SemiBold) }
+                    } else {
+                        OutlinedButton(
+                            onClick = { disableCode = ""; dialogErr = null; disableDialog = true },
+                            enabled = !secBusy, shape = RoundedCornerShape(12.dp),
+                        ) { Text("Disable 2FA", color = Pulse.Error, fontWeight = FontWeight.SemiBold) }
+                    }
+                }
+
+                Divider()
+
+                // Passkeys (Android Credential Manager)
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text("Passkeys", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Pulse.Text)
+                        Text(
+                            if (!sec.passkeysEnabled) "Enable Passkeys in Supabase → Authentication → Passkeys."
+                            else if (sec.passkeys.isEmpty()) "Sign in with 1-tap Fingerprint or Face biometrics."
+                            else "${sec.passkeys.size} passkey${if (sec.passkeys.size == 1) "" else "s"} linked to this account.",
+                            fontSize = 13.sp, color = Pulse.Muted,
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            if (activity == null) return@Button
+                            secBusy = true; secMsg = null
+                            scope.launch {
+                                val err = Account.registerPasskey(activity)
+                                sec = withContext(Dispatchers.IO) { Account.securityStatus() }
+                                secBusy = false
+                                secMsg = err ?: "Passkey added to your account!"
+                            }
+                        },
+                        enabled = !secBusy && activity != null, shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Pulse.Accent, contentColor = Pulse.OnAccent),
+                    ) { Text("Add", fontWeight = FontWeight.SemiBold) }
+                }
+                sec.passkeys.forEach { pk ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(pk.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Pulse.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (pk.createdAt.length >= 10) "Added ${pk.createdAt.take(10)}" else "Registered passkey", fontSize = 12.sp, color = Pulse.Muted)
+                        }
+                        TextButton(onClick = {
+                            secBusy = true; secMsg = null
+                            scope.launch {
+                                val err = withContext(Dispatchers.IO) { Account.deletePasskey(pk.id) }
+                                sec = withContext(Dispatchers.IO) { Account.securityStatus() }
+                                secBusy = false
+                                if (err != null) secMsg = err
+                            }
+                        }) { Text("Remove", color = Pulse.Error, fontWeight = FontWeight.SemiBold) }
+                    }
+                }
+                secMsg?.let { Info("Security status", it) }
+
+                // 2FA Enrollment Dialog
+                enrollData?.let { en ->
+                    AlertDialog(
+                        onDismissRequest = { if (!secBusy) enrollData = null },
+                        title = { Text("Set up Two-Factor Auth") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Add this key to Google Authenticator, Authy, or 1Password, then enter the 6-digit code.", fontSize = 13.sp, color = Pulse.Muted)
+                                Text(en.secret, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Pulse.Text)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (en.uri.startsWith("otpauth://")) {
+                                        OutlinedButton(onClick = {
+                                            runCatching {
+                                                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(en.uri)))
+                                            }.onFailure { dialogErr = "No authenticator app handled the link — tap Copy key instead." }
+                                        }, shape = RoundedCornerShape(10.dp)) { Text("Open Authenticator", color = Pulse.Text, fontSize = 12.sp) }
+                                    }
+                                    OutlinedButton(onClick = {
+                                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(en.secret))
+                                        dialogErr = "Secret key copied."
+                                    }, shape = RoundedCornerShape(10.dp)) { Text("Copy key", color = Pulse.Text, fontSize = 12.sp) }
+                                }
+                                OutlinedTextField(
+                                    value = enrollCode,
+                                    onValueChange = { enrollCode = it.filter(Char::isDigit).take(6); dialogErr = null },
+                                    singleLine = true,
+                                    label = { Text("6-digit code") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                dialogErr?.let { Text(it, fontSize = 12.sp, color = if (it.startsWith("Secret")) okGreen else Pulse.Error) }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                enabled = enrollCode.length == 6 && !secBusy,
+                                onClick = {
+                                    secBusy = true; dialogErr = null
+                                    scope.launch {
+                                        val err = withContext(Dispatchers.IO) { Account.verifyMfa(context, enrollCode, en.id) }
+                                        sec = withContext(Dispatchers.IO) { Account.securityStatus() }
+                                        secBusy = false
+                                        if (err != null) dialogErr = err else { enrollData = null; secMsg = "Two-Factor Authentication is now active." }
+                                    }
+                                },
+                            ) { Text(if (secBusy) "Verifying..." else "Confirm 2FA", color = Pulse.Accent, fontWeight = FontWeight.SemiBold) }
+                        },
+                        dismissButton = { TextButton(onClick = { enrollData = null }) { Text("Cancel", color = Pulse.Muted) } },
+                    )
+                }
+
+                // 2FA Disable Dialog
+                if (disableDialog) {
+                    AlertDialog(
+                        onDismissRequest = { if (!secBusy) disableDialog = false },
+                        title = { Text("Disable Two-Factor Auth?") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Enter your current 6-digit authenticator code to turn off 2FA.", fontSize = 13.sp, color = Pulse.Muted)
+                                OutlinedTextField(
+                                    value = disableCode,
+                                    onValueChange = { disableCode = it.filter(Char::isDigit).take(6); dialogErr = null },
+                                    singleLine = true,
+                                    label = { Text("6-digit code") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                dialogErr?.let { Text(it, fontSize = 12.sp, color = Pulse.Error) }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                enabled = disableCode.length == 6 && !secBusy,
+                                onClick = {
+                                    secBusy = true; dialogErr = null
+                                    scope.launch {
+                                        val err = withContext(Dispatchers.IO) { Account.disableMfa(context, disableCode) }
+                                        sec = withContext(Dispatchers.IO) { Account.securityStatus() }
+                                        secBusy = false
+                                        if (err != null) dialogErr = err else { disableDialog = false; secMsg = "Two-Factor Authentication disabled." }
+                                    }
+                                },
+                            ) { Text(if (secBusy) "Disabling..." else "Disable", color = Pulse.Error, fontWeight = FontWeight.SemiBold) }
+                        },
+                        dismissButton = { TextButton(onClick = { disableDialog = false }) { Text("Cancel", color = Pulse.Muted) } },
+                    )
+                }
+            }
+
             Section("Sign-ins") {
                 var signedOut by remember { mutableStateOf(false) }
                 Info(
