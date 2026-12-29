@@ -14,8 +14,8 @@ android {
         applicationId = "dev.fastdl.android"
         minSdk = 29 // Android 10: scoped storage everywhere, MediaStore.Downloads
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.6.1"
+        versionCode = 8
+        versionName = "0.6.2"
         ndk {
             // yt-dlp's Python and ffmpeg are native: phones from the last ~10 years are arm64, older ones armv7.
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
