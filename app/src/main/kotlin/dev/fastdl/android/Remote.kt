@@ -134,6 +134,11 @@ object Remote {
         hotUntil = maxOf(hotUntil, System.currentTimeMillis() + ms)
     }
 
+    /** Signed out: the list of the account's devices goes. */
+    fun forgetAccount() {
+        _state.value = RemoteOverview()
+    }
+
     internal fun sanitizeUrl(raw: String?): String {
         val u = raw?.trim().orEmpty()
         if (u.isEmpty()) return ""

@@ -208,6 +208,8 @@ object Account {
                 val errObj = runCatching { text?.let(::JSONObject) }.getOrNull()
                 val errCode = errObj?.optString("error_code")?.ifEmpty { errObj.optString("error") }.orEmpty()
                 val errMsg = errObj?.optString("msg")?.ifEmpty { errObj.optString("message").ifEmpty { errObj.optString("error_description") } }.orEmpty()
+                // no reason in JSON: something in between answered (a hotel's Wi-Fi page, a filter), not FastDL's server
+                if (r.code in listOf(401, 403) && errCode.isEmpty() && errMsg.isEmpty()) throw IOException("no answer from FastDL's server (${r.code})")
                 if (path.startsWith("/auth/v1/factors") || path.startsWith("/auth/v1/passkeys") || path == "/auth/v1/user") {
                     if (r.code in listOf(401, 403) && errCode != "mfa_verification_failed" && errCode != "invalid_totp") throw AccessRejected()
                     val friendly = when (errCode) {
@@ -247,17 +249,18 @@ object Account {
         JSONObject(payload).optString("aal").takeIf { it == "aal1" || it == "aal2" }
     }.getOrNull()
 
-    private fun fetchVerifiedTotpId(access: String): String? = runCatching {
-        val raw = call("/auth/v1/user", null, access, "GET") ?: return null
+    /** The account's 2FA, or null when it has none. No answer throws: it must not count as "no 2FA". */
+    private fun fetchVerifiedTotpId(access: String): String? {
+        val raw = call("/auth/v1/user", null, access, "GET") ?: throw IOException("no answer")
         val factors = JSONObject(raw).optJSONArray("factors") ?: return null
         for (i in 0 until factors.length()) {
             val f = factors.optJSONObject(i) ?: continue
             if (f.optString("factor_type") == "totp" && f.optString("status") == "verified" && f.optString("id").isNotEmpty()) {
-                return@runCatching f.optString("id")
+                return f.optString("id")
             }
         }
-        null
-    }.getOrNull()
+        return null
+    }
 
     private fun completeLogin(context: Context, access: String) {
         val factorId = fetchVerifiedTotpId(access)
@@ -409,14 +412,21 @@ object Account {
         val code = uri.getQueryParameter("code")
         val verifier = s.optString("verifier")
         val fresh = System.currentTimeMillis() - s.optLong("pending_at") < PENDING
-        s.remove("verifier"); s.remove("pending_at")
         if (code.isNullOrEmpty() || verifier.isEmpty() || !fresh) {
             s.put("message", if (code.isNullOrEmpty()) "Sign-in was cancelled." else "This sign-in has expired. Try again.")
             return save()
         }
         save(busy = true)
+        val access = try {
+            tokens("pkce", JSONObject().put("auth_code", code).put("code_verifier", verifier))
+        } catch (e: Exception) {
+            // Any web page can open this address with a made-up code: a wrong one neither cancels the real sign-in nor signs out
+            s.put("message", if (e is SignedOut) "Google sign-in didn't complete. Try again." else "Couldn't reach FastDL's server. Check your connection and try again.")
+            return save()
+        }
+        s.remove("verifier"); s.remove("pending_at")
         try {
-            completeLogin(context, tokens("pkce", JSONObject().put("auth_code", code).put("code_verifier", verifier)))
+            completeLogin(context, access)
             lastAttempt.set(System.currentTimeMillis())
             if (allowed()) Sync.syncAsync(context)
         } catch (e: SignedOut) {
@@ -438,7 +448,7 @@ object Account {
 
     @Synchronized
     private fun check(context: Context) {
-        if (s.optString("refresh").isEmpty()) return
+        if (s.optString("refresh").isEmpty() || s.optBoolean("mfa_pending", false)) return // refused until the 2FA code is entered
         lastAttempt.set(System.currentTimeMillis())
         try {
             val (access, refreshed) = accessToken()
@@ -448,7 +458,11 @@ object Account {
             } catch (_: AccessRejected) {
                 if (refreshed) throw SignedOut()
                 val (fresh, _) = accessToken(forceRefresh = true)
-                if (fresh != null) checkIn(context, fresh)
+                try {
+                    if (fresh != null) checkIn(context, fresh)
+                } catch (_: AccessRejected) { // a new token is refused too: e.g. 2FA was switched on elsewhere
+                    throw SignedOut()
+                }
             }
         } catch (e: SignedOut) {
             forget("You were signed out. Sign in again to keep using FastDL.")
@@ -695,6 +709,8 @@ object Account {
             if (access != null) call("/auth/v1/logout?scope=local", JSONObject(), access)
         }
         forget(null)
+        Sync.forgetAccount()
+        Remote.forgetAccount()
     }
 
     /** Settings → Delete my account. Null, or what went wrong (nothing is deleted then). Background thread. */
@@ -711,6 +727,8 @@ object Account {
         }
         s.remove("status")
         forget("Your account was deleted. Signing in again starts a new one.")
+        Sync.forgetAccount()
+        Remote.forgetAccount()
         return null
     }
 }

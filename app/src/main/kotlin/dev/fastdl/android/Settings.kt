@@ -534,6 +534,7 @@ internal fun SettingsScreen(
                         android.webkit.CookieManager.getInstance().flush()
                         android.webkit.WebStorage.getInstance().deleteAllData()
                         Ytdl.signInFile(context).delete()
+                        Downloads.forgetCookies()
                         signedOut = true
                     },
                     enabled = !signedOut,

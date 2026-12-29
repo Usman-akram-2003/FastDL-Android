@@ -101,6 +101,48 @@ class DownloadTest {
     }
 
     @Test
+    fun cookiesStayWithTheirSite() {
+        val seen = Collections.synchronizedMap(HashMap<String, MutableSet<String?>>())
+        lateinit var http: HttpServer
+        http = HttpServer.create(InetSocketAddress("0.0.0.0", 0), 0).apply {
+            createContext("/") { ex ->
+                seen.getOrPut(ex.requestURI.path) { Collections.synchronizedSet(HashSet()) } += ex.requestHeaders.getFirst("Cookie")
+                when (ex.requestURI.path) {
+                    "/same" -> ex.responseHeaders.add("Location", "/a.bin")
+                    "/other" -> ex.responseHeaders.add("Location", "http://127.0.0.2:${http.address.port}/b.bin") // another host
+                }
+                if (ex.responseHeaders.containsKey("Location")) ex.sendResponseHeaders(302, -1) else {
+                    val (from, to) = Regex("""bytes=(\d+)-(\d+)""").matchEntire(ex.requestHeaders.getFirst("Range"))!!.destructured.let { (a, b) -> a.toInt() to minOf(b.toInt(), size - 1) }
+                    ex.responseHeaders.add("Content-Range", "bytes $from-$to/$size")
+                    ex.sendResponseHeaders(206, (to - from + 1).toLong())
+                    runCatching { ex.responseBody.write(v1, from, to - from + 1) }
+                }
+                ex.close()
+            }
+            executor = Executors.newCachedThreadPool()
+            start()
+        }
+        servers += http
+        for (path in listOf("/same", "/other")) {
+            val d = Download("t", "http://127.0.0.1:${http.address.port}$path", dir, client, 4, mapOf("Cookie" to "session=secret"))
+            d.run()
+            assertEquals(Status.DONE, d.status, d.error)
+        }
+        assertEquals<Set<String?>?>(setOf("session=secret"), seen["/same"])
+        assertEquals<Set<String?>?>(setOf("session=secret"), seen["/a.bin"], "the same site keeps its cookies")
+        assertEquals<Set<String?>?>(setOf("session=secret"), seen["/other"])
+        assertEquals<Set<String?>?>(setOf(null), seen["/b.bin"], "the probe and every piece go without them")
+    }
+
+    @Test
+    fun aGivenNameCannotLeaveTheFolder() {
+        val s = Server(mapOf("/v1.bin" to (v1 to "\"v1\"")))
+        val d = Download("t", s.url("/v1.bin"), dir, client, 2, fileName = "video.f../../x.mp4")
+        d.run()
+        assertEquals(dir, d.file!!.parentFile)
+    }
+
+    @Test
     fun missingFileIsAnError() {
         val s = Server(emptyMap())
         val d = download(s.url("/gone.bin"))

@@ -57,7 +57,7 @@ class Download(
     override val id: String,
     override val url: String,
     private val dir: File,
-    private val client: OkHttpClient,
+    client: OkHttpClient,
     var connections: Int = 8,
     private val headers: Map<String, String> = emptyMap(),
     /** Save under this name instead of the server's (a video's stream parts need the names yt-dlp expects). */
@@ -65,6 +65,7 @@ class Download(
     /** Add connections (up to [MAX_CONNECTIONS]) while each step makes the whole download faster. */
     private val grow: Boolean = false,
 ) : Task {
+    private val client = client.keepingCookiesHome()
     /** The server refused extra connections: this many work (the app remembers it for the site). Null = no limit seen. */
     @Volatile var limitedTo: Int? = null; private set
     /** Most connections used at once. */
@@ -162,7 +163,7 @@ class Download(
             name = p.name
             size = p.size
             dir.mkdirs()
-            val dest = pickDest(dir, fileName ?: p.name, url)
+            val dest = pickDest(dir, fileName?.let(::sanitize) ?: p.name, url) // a page chooses its formats' names: no "../"
             this.dest = dest
             val part = File(dest.path + ".part")
             val meta = File(dest.path + ".fdl")
@@ -197,7 +198,7 @@ class Download(
     private fun single(p: ProbeResult, part: File) {
         doneBytes.set(0)
         active = 1
-        client.newCall(request(p.finalUrl, headers)).execute().use { r ->
+        client.newCall(request(p.finalUrl, headers, owner = this.url)).execute().use { r ->
             if (!r.isSuccessful) throw HttpException(r.code)
             val src = r.body!!.byteStream()
             part.outputStream().buffered(512 * 1024).use { out ->
@@ -446,7 +447,7 @@ class Download(
             // Some servers (YouTube) slow down huge ranges: ask for at most rangeCap bytes at a time, then the next piece.
             val end = rangeCap?.let { minOf(seg.end, seg.start + it - 1) } ?: seg.end
             try {
-                client.newCall(request(url, headers, "bytes=$before-$end")).execute().use { r ->
+                client.newCall(request(url, headers, "bytes=$before-$end", owner = this.url)).execute().use { r ->
                     if (r.code != 206) throw HttpException(r.code) // 200 here = the server stopped honouring ranges
                     val m = Regex("""bytes (\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
                         .matchEntire(r.header("Content-Range")?.trim().orEmpty())

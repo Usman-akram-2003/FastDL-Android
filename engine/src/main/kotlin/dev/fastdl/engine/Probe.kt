@@ -1,5 +1,7 @@
 package dev.fastdl.engine
 
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -21,8 +23,26 @@ data class ProbeResult(val finalUrl: String, val name: String, val size: Long?, 
  */
 const val USER_AGENT = "Mozilla/5.0 FastDL"
 
-internal fun request(url: String, headers: Map<String, String>, range: String? = null): Request =
-    Request.Builder().url(url).apply {
+/** Which link a request's headers belong to; it stays on the request when OkHttp follows a redirect. */
+private class Owner(val url: HttpUrl)
+
+private fun site(url: HttpUrl) = url.topPrivateDomain() ?: url.host // a.co.uk and b.co.uk are two sites
+
+/**
+ * This client, but a link's cookies and sign-in go to that link's own site only, and never from https down to http.
+ * OkHttp itself sends a Cookie header along to wherever a link redirects. Checked on every hop, so it covers redirects
+ * and the later requests that go straight to the final address alike.
+ */
+fun OkHttpClient.keepingCookiesHome(): OkHttpClient = newBuilder().addNetworkInterceptor { chain ->
+    val r = chain.request()
+    val owner = r.tag(Owner::class.java)?.url
+    val home = owner == null || (site(owner) == site(r.url) && (r.url.isHttps || !owner.isHttps))
+    chain.proceed(if (home) r else r.newBuilder().removeHeader("Cookie").removeHeader("Authorization").build())
+}.build()
+
+/** [owner]: the link [headers] were given for, when [url] is where it led. */
+internal fun request(url: String, headers: Map<String, String>, range: String? = null, owner: String = url): Request =
+    Request.Builder().url(url).tag(Owner::class.java, Owner(owner.toHttpUrl())).apply {
         header("User-Agent", USER_AGENT) // a video's own headers (from yt-dlp) replace it below
         headers.forEach { (k, v) -> header(k, v) }
         if (range != null) header("Range", range) else header("Accept-Encoding", "identity") // no silent gunzip: sizes must match

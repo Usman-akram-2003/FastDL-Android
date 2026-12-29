@@ -462,6 +462,13 @@ object Downloads {
         }
     }
 
+    /** Settings → Sign out of all sites: the sign-ins saved with unfinished downloads go too. */
+    @Synchronized
+    fun forgetCookies() {
+        for (it in items.values) it.headers = it.headers.filterKeys { k -> !k.equals("Cookie", ignoreCase = true) }
+        save()
+    }
+
     private fun restore() {
         val arr = runCatching { JSONArray(store.readText()) }.getOrNull() ?: return
         for (i in 0 until arr.length()) {

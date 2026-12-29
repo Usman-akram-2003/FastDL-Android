@@ -129,6 +129,7 @@ private const val VIDEO_BUTTONS = """
     // starts when the finger lifts; the click and the rest are swallowed so the video doesn't also pause or open.
     var fired = 0;
     function fire(e) {
+      if (!e.isTrusted) return; // the page's own script "tapping" the button
       stop(e);
       if (Date.now() - fired < 800) return; fired = Date.now();
       b.style.transform = 'scale(.85)'; setTimeout(function () { b.style.transform = ''; }, 160);

@@ -12,6 +12,8 @@ fun isTorrent(link: String): Boolean =
     link.startsWith("magnet:?", ignoreCase = true) ||
         link.substringBefore('?').substringBefore('#').endsWith(".torrent", ignoreCase = true)
 
+private const val MAX_TORRENT = 20L shl 20
+
 /**
  * One torrent (magnet link or .torrent file) through aria2c, the torrent program that comes with youtubedl-android.
  * It stops when the download is complete (no seeding: phones are often on metered data). Pausing stops aria2c; starting
@@ -89,10 +91,28 @@ class TorrentJob(override val id: String, override val url: String, private val 
 
     @Volatile private var lastProblem: String? = null
 
+    /** What aria2c gets: the magnet, or the .torrent file. FastDL fetches that file itself over https, because aria2c
+     *  can't check certificates: on a hostile Wi-Fi it could be swapped for another torrent, hashes and all. */
+    private fun source(): String {
+        if (!url.startsWith("https://", ignoreCase = true)) return url
+        val file = File(work, "link.torrent")
+        if (file.length() > 0) return file.absolutePath // a resume
+        val request = okhttp3.Request.Builder().url(url).header("User-Agent", dev.fastdl.engine.USER_AGENT).build()
+        val data = Downloads.client.newCall(request).execute().use { r ->
+            if (!r.isSuccessful) throw java.io.IOException("The .torrent file couldn't be fetched (HTTP ${r.code})")
+            r.body!!.source().apply { request(MAX_TORRENT + 1) }.buffer.let { b -> b.readByteArray(minOf(b.size, MAX_TORRENT + 1)) }
+        }
+        if (data.size > MAX_TORRENT || data.firstOrNull() != 'd'.code.toByte()) throw java.io.IOException("This link didn't give a .torrent file")
+        file.writeBytes(data)
+        return file.absolutePath
+    }
+
     private fun aria2c(context: Context): Int {
         Aria2c.init(context) // unpacks aria2c's libraries once
         val packages = File(context.noBackupFilesDir, "youtubedl-android/packages")
         val binary = File(context.applicationInfo.nativeLibraryDir, "libaria2c.so")
+        val source = source()
+        if (stopped) return 0
         val cmd = listOf(
             binary.absolutePath,
             "--dir=${work.absolutePath}",
@@ -108,9 +128,11 @@ class TorrentJob(override val id: String, override val url: String, private val 
             "--bt-max-peers=80",
             "--file-allocation=none",         // no minutes of zero-filling on a phone
             "--summary-interval=1", "--console-log-level=warn", "--show-console-readout=true",
-            "--check-certificate=false",      // aria2c here has no certificate store; torrent data is checked by its hashes
+            // aria2c here has no certificate store. Only trackers and mirrors are asked this way: whatever they send is
+            // checked against the torrent's hashes, and the torrent itself was fetched by FastDL (source)
+            "--check-certificate=false",
             "--user-agent=${dev.fastdl.engine.USER_AGENT}",
-            url,
+            source,
         )
         val pb = ProcessBuilder(cmd).directory(work).redirectErrorStream(true)
         // aria2c needs libraries from all three packages (libz from Python's, for one), as when yt-dlp runs it

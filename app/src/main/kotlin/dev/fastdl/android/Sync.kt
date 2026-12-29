@@ -144,6 +144,18 @@ object Sync {
         }
     }
 
+    /** Signed out, or the account deleted: its history doesn't stay on the phone. On the sync thread, after any sync. */
+    fun forgetAccount() {
+        if (!::app.isInitialized) return
+        worker.execute {
+            synchronized(this) {
+                s = JSONObject().put("history", JSONObject()).put("tombstones", JSONObject())
+                saveFile()
+                publishState(error = "")
+            }
+        }
+    }
+
     private fun publishState(syncing: Boolean = false, error: String = _state.value.lastError) {
         val histObj = s.optJSONObject("history") ?: JSONObject()
         val list = mutableListOf<CloudHistoryItem>()
