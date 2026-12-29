@@ -9,7 +9,19 @@ import java.io.IOException
 import java.net.URLDecoder
 
 /** A server's answer that isn't the file: 404, 403, 500 ... */
-class HttpException(val code: Int) : IOException("HTTP $code")
+class HttpException(val code: Int, /** The site's own words, when it gives them. */ said: String = "", /** Refused because
+    of too many connections or requests: the link itself is fine. */ val tooMany: Boolean = code == 429) :
+    IOException(if (tooMany && said.isNotEmpty()) "The site allows no more connections right now. Wait a while, then retry. It says: \"$said\"" else "HTTP $code")
+
+/** [r] isn't the file. Usually "too many" is 429, but some sites (pixeldrain) answer 403 and only say so in their JSON. */
+internal fun refusal(r: Response): HttpException {
+    val body = runCatching { r.peekBody(4096).string() }.getOrDefault("").trim()
+    val parts = if (!body.startsWith("{")) emptyMap() else
+        Regex(""""(value|code|error|message)"\s*:\s*"((?:[^"\\]|\\.)*)"""").findAll(body).associate { it.groupValues[1] to it.groupValues[2] }
+    val tooMany = r.code == 429 || r.code == 403 &&
+        Regex("concurrent|simultaneous|too.many|maximum number|rate.?limit", RegexOption.IGNORE_CASE).containsMatchIn(parts.values.joinToString(" "))
+    return HttpException(r.code, parts["message"].orEmpty().replace("\\\"", "\"").take(250), tooMany)
+}
 
 /** The link opens a web page (HTML), not a file: saving it would give the user a useless "watch" file. */
 class WebPageException : IOException("This link opens a web page, not a file")
@@ -54,7 +66,7 @@ fun probe(client: OkHttpClient, url: String, headers: Map<String, String> = empt
         val name = fileName(r, finalUrl)
         val validator = validatorOf(r)
         if (r.code == 416) return ProbeResult(finalUrl, name, 0, false, validator) // byte 0 doesn't exist: an empty file
-        if (!r.isSuccessful) throw HttpException(r.code)
+        if (!r.isSuccessful) throw refusal(r)
         val type = r.header("Content-Type").orEmpty().lowercase()
         if (type.startsWith("text/html") || type.startsWith("application/xhtml")) throw WebPageException()
         if (r.code == 206) {

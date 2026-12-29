@@ -187,7 +187,7 @@ class Download(
             } else {
                 val code = (e as? HttpException)?.code
                 // a web page instead of a file is an answer, not a network hiccup: retrying cannot change it
-                transient = e !is WebPageException && (code == null || code >= 500 || code == 408 || code == 429)
+                transient = e !is WebPageException && (code == null || code >= 500 || code == 408 || (e as HttpException).tooMany)
                 error = e.message ?: e.toString()
                 status = Status.ERROR
             }
@@ -199,7 +199,7 @@ class Download(
         doneBytes.set(0)
         active = 1
         client.newCall(request(p.finalUrl, headers, owner = this.url)).execute().use { r ->
-            if (!r.isSuccessful) throw HttpException(r.code)
+            if (!r.isSuccessful) throw refusal(r)
             val src = r.body!!.byteStream()
             part.outputStream().buffered(512 * 1024).use { out ->
                 val buf = ByteArray(256 * 1024)
@@ -448,7 +448,7 @@ class Download(
             val end = rangeCap?.let { minOf(seg.end, seg.start + it - 1) } ?: seg.end
             try {
                 client.newCall(request(url, headers, "bytes=$before-$end", owner = this.url)).execute().use { r ->
-                    if (r.code != 206) throw HttpException(r.code) // 200 here = the server stopped honouring ranges
+                    if (r.code != 206) throw refusal(r) // 200 here = the server stopped honouring ranges
                     val m = Regex("""bytes (\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
                         .matchEntire(r.header("Content-Range")?.trim().orEmpty())
                         ?: throw IOException("server returned no valid Content-Range")
@@ -518,7 +518,8 @@ class Download(
             } catch (e: Throwable) {
                 if (stop.get()) return
                 val code = (e as? HttpException)?.code
-                if (code != null && code in 400..499 && code != 408 && code != 429) {
+                val tooMany = (e as? HttpException)?.tooMany == true
+                if (code != null && code in 400..499 && code != 408 && !tooMany) {
                     errors.add(e) // gone or refused: no retry, the whole download stops
                     return
                 }
@@ -526,7 +527,7 @@ class Download(
                 // Only real refusals: the server saying "too many" (429/503) or turning the connection away. A dropped
                 // connection ("reset") doesn't count: mobile networks drop them all the time, and counting them held
                 // healthy sites to 2 connections on a shaky line.
-                val refused = code == 429 || code == 503 ||
+                val refused = tooMany || code == 503 ||
                     (e is java.net.ConnectException && e.message.orEmpty().contains("refused", ignoreCase = true))
                 if (refused && receivingNow.get() > 0) {
                     refusals.incrementAndGet() // the others work: this site limits connections per visitor

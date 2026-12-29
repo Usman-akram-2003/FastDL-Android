@@ -400,6 +400,25 @@ class DownloadTest {
     }
 
     @Test
+    fun aFullSiteIsNamedInItsOwnWords() {
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        servers += http
+        var why = """{"value":"max_concurrent_downloads","message":"Maximum number of connections reached."}"""
+        http.createContext("/") { ex ->
+            ex.sendResponseHeaders(403, why.length.toLong())
+            ex.responseBody.write(why.toByteArray())
+            ex.close()
+        }
+        http.start()
+        val url = "http://127.0.0.1:${http.address.port}/f.bin"
+        val full = runCatching { probe(client, url) }.exceptionOrNull() as HttpException
+        assertTrue(full.tooMany && "Maximum number of connections reached." in full.message!!, full.message)
+        why = """{"message":"Forbidden"}"""
+        val dead = runCatching { probe(client, url) }.exceptionOrNull() as HttpException
+        assertEquals("HTTP 403" to false, dead.message to dead.tooMany)
+    }
+
+    @Test
     fun aSiteThatAllowsFewConnectionsGetsThatMany() {
         val body = ByteArray(16 * 1024 * 1024) { (it % 249).toByte() }
         val busy = java.util.concurrent.atomic.AtomicInteger()
@@ -410,7 +429,13 @@ class DownloadTest {
             val (a, b) = Regex("""bytes=(\d+)-(\d+)""").matchEntire(range)!!.destructured
             if (range != "bytes=0-0" && busy.incrementAndGet() > 3) { // 3 at a time per visitor
                 busy.decrementAndGet()
-                ex.sendResponseHeaders(503, -1)
+                if (ex.requestURI.path == "/says-so.bin") { // pixeldrain: 403, and the reason in JSON
+                    val why = """{"success":false,"value":"max_concurrent_downloads","message":"Maximum number of connections reached."}""".toByteArray()
+                    ex.sendResponseHeaders(403, why.size.toLong())
+                    ex.responseBody.write(why)
+                } else {
+                    ex.sendResponseHeaders(503, -1)
+                }
                 ex.close()
                 return@createContext
             }
@@ -439,11 +464,13 @@ class DownloadTest {
         val oldWait = Download.FAIL_WAIT_MS
         Download.FAIL_WAIT_MS = 10
         try {
-            val d = download("http://127.0.0.1:${http.address.port}/few.bin", connections = 8)
-            d.run()
-            assertEquals(Status.DONE, d.status, d.error)
-            assertContentEquals(body, d.file!!.readBytes())
-            assertTrue(d.limitedTo != null && d.limitedTo!! <= 3, "limited to what works: ${d.limitedTo}")
+            for (name in listOf("few.bin", "says-so.bin")) {
+                val d = download("http://127.0.0.1:${http.address.port}/$name", connections = 8)
+                d.run()
+                assertEquals(Status.DONE, d.status, d.error)
+                assertContentEquals(body, d.file!!.readBytes())
+                assertTrue(d.limitedTo != null && d.limitedTo!! <= 3, "$name limited to what works: ${d.limitedTo}")
+            }
         } finally {
             Download.FAIL_WAIT_MS = oldWait
         }
